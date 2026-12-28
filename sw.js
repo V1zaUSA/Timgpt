@@ -1,9 +1,9 @@
 // Офлайн-кэш приложения + заголовки для работы на нескольких ядрах
-const CACHE = 'mini-ai-v3';
+const CACHE = 'mini-ai-v4';
 const SHELL = ['./', 'index.html', 'app.js', 'stt-worker.js', 'img-worker.js', 'manifest.webmanifest', 'icon.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
-  Promise.all(['mini-ai-v1', 'mini-ai-v2'].map(k => caches.delete(k))).then(() => self.clients.claim())));
+  Promise.all(['mini-ai-v1', 'mini-ai-v2', 'mini-ai-v3'].map(k => caches.delete(k))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   const own = url.origin === location.origin, cdn = url.hostname === 'cdn.jsdelivr.net';

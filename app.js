@@ -2,8 +2,10 @@ const WLLAMA = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm';
 const MODELS = {
   '0.8B': 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
   '2B': 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf',
+  '4B': 'https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf',
 };
-const SYSTEM = 'Ты полезный помощник. Отвечай на языке пользователя, понятно и коротко. Если не знаешь, так и скажи.';
+const system = () => 'Ты внимательный и точный помощник. Сначала пойми, что именно спрашивают, и отвечай ровно на это, на языке пользователя. ' +
+  'Не выдумывай факты: если не знаешь, так и скажи. Сегодня ' + new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) + '.';
 const $ = id => document.getElementById(id);
 const status = t => {
   $('status').textContent = t;
@@ -44,7 +46,7 @@ function buttons() {
   $('mic').classList.toggle('on', voiceMode);
   $('load').disabled = $('model').disabled = busy;
   const ready = llm && $('model').value === loaded;
-  $('load').textContent = ready ? '✓ Готова' : 'Загрузить';
+  $('load').textContent = ready ? '✓' : 'Загрузить';
 }
 
 async function load() {
@@ -59,7 +61,7 @@ async function load() {
     const url = MODELS[$('model').value];
     const mmprojUrl = url.replace(/[^/]+$/, 'mmproj-F16.gguf');
     const params = {
-      n_ctx: 4096,
+      n_ctx: 6144,
       n_parallel: 1,
       n_threads: window.crossOriginIsolated ? Math.max(2, Math.min(4, Math.floor(cores / 2))) : 1,
       progressCallback: ({ loaded, total }) =>
@@ -128,6 +130,26 @@ async function shrink(file, side) {
   return blob;
 }
 
+// Чёрно-белая контрастная копия: так текст читается точнее
+async function enhance(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(2, 2200 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const g = c.getContext('2d');
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  const img = g.getImageData(0, 0, c.width, c.height), d = img.data, hist = new Array(256).fill(0);
+  for (let i = 0; i < d.length; i += 4) {
+    d[i] = Math.round(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11);
+    hist[d[i]]++;
+  }
+  const edge = part => { let n = 0, v = 0; while (v < 255 && (n += hist[v]) < part * d.length / 4) v++; return v; };
+  const low = edge(0.02), high = Math.max(edge(0.98), low + 40);
+  for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = (d[i] - low) * 255 / (high - low);
+  g.putImageData(img, 0, 0);
+  return new Promise(r => c.toBlob(r, 'image/png'));
+}
+
 async function readText(file) {
   const name = file.name.toLowerCase();
   if (name.endsWith('.pdf')) {
@@ -172,8 +194,8 @@ $('file').onchange = async () => {
     status('Читаю файл…');
     if (file.type.startsWith('image/')) {
       setAttachment({ label: '🖼 ' + file.name,
-        image: await (await shrink(file, 1024)).arrayBuffer(), // для «зрения» модели
-        scan: await shrink(file, 2000) }); // для распознавания текста
+        image: await (await shrink(file, 1280)).arrayBuffer(), // для «зрения» модели
+        scan: await enhance(file) }); // для распознавания текста
     } else {
       const text = (await readText(file)).trim();
       if (!text) throw new Error('в файле нет текста (скан?) — прикрепите его как фото');
@@ -208,49 +230,82 @@ async function readPhoto(blob) {
 // ---------- Рисование картинок ----------
 const BANNED = /nude|naked|nsfw|porn|sex|erotic|topless|undress|genital|breast|гол(ый|ая|ые|ую|ой)|обнаж|порно|секс|эрот/i;
 let painter = null;
+const STYLES = {
+  photo: ', photorealistic, sharp focus, natural light, highly detailed',
+  art: ', digital painting, vivid colors, highly detailed',
+  anime: ', anime style, clean lines, vivid colors',
+  '3d': ', 3d render, soft studio lighting, highly detailed',
+  none: '',
+};
+// «Нарисуй мне картинку кота» → «кота»: переводчику нужна только суть
+const COMMAND = /^\s*(пожалуйста[,\s]+)?(нарисуй|сгенерируй|создай|сделай|изобрази|покажи)(те)?(?=\s|,|:)[,:\s]*(мне(?=\s)\s*)?(пожалуйста[,\s]+)?((картинку|изображение|рисунок|фотографию|фото)(?=\s|,|:)[,:\s]*)?/i;
+
+// Одно задание генератору; по кнопке ■ прерывается
+function order(message) {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new Error('остановлено'));
+    abort.signal.addEventListener('abort', stop, { once: true });
+    painter.onerror = e => reject(new Error(e.message || 'генератор не запустился'));
+    painter.onmessage = ({ data }) => {
+      if (data.status) return status(data.status);
+      data.error ? reject(new Error(data.error)) : resolve(data);
+    };
+    painter.postMessage(message);
+  });
+}
+
+async function llmTranslate(text) {
+  const res = await llm.createChatCompletion({
+    messages: [
+      { role: 'system', content: 'Translate the picture description into English. Keep every object, number and color. Reply with the translation only.' },
+      { role: 'user', content: text },
+    ],
+    max_tokens: 90, temperature: 0.1,
+    chat_template_kwargs: { enable_thinking: false },
+    abortSignal: abort.signal,
+  });
+  return res.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+}
 
 async function draw(request) {
   if (busy || !request) return;
   if (BANNED.test(request)) return status('Такие картинки приложение не рисует.');
-  if (!llm && /[а-яё]/i.test(request)) return status('Сначала нажмите «Загрузить»: модель переведёт описание на английский.');
-  busy = true; abort = new AbortController(); buttons(); hush();
+  busy = true; abort = new AbortController(); buttons(); hush(); awake(true);
   bubble('user', '🎨 ' + request);
   const el = bubble('assistant');
   el.innerHTML = '<div class="wait"><i class="orb"></i><span>Рисую…</span></div>';
-  const reload = !!llm;
+  let reload = false;
   try {
-    let prompt = request;
-    if (/[а-яё]/i.test(request)) {
-      status('Перевожу описание…');
-      const res = await llm.createChatCompletion({
-        messages: [
-          { role: 'system', content: 'Translate the picture description into English. Reply with the translation only.' },
-          { role: 'user', content: request },
-        ],
-        max_tokens: 80, temperature: 0.1,
-        chat_template_kwargs: { enable_thinking: false },
-        abortSignal: abort.signal,
-      });
-      prompt = res.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    painter = new Worker('img-worker.js', { type: 'module' });
+    const subject = request.replace(COMMAND, '').trim() || request;
+    let english = subject;
+    if (/[а-яё]/i.test(subject)) {
+      try { english = (await order({ translate: subject })).english; }
+      catch (e) {
+        if (!llm || abort.signal.aborted) throw e;
+        english = await llmTranslate(subject);
+      }
     }
-    if (BANNED.test(prompt)) throw new Error('такие картинки приложение не рисует');
-    // Освобождаем память: вместе две модели на телефон не помещаются
-    if (llm) { await llm.exit(); llm = null; loaded = null; }
-    const image = await new Promise((resolve, reject) => {
-      painter = new Worker('img-worker.js', { type: 'module' });
-      abort.signal.addEventListener('abort', () => reject(new Error('остановлено')));
-      painter.onerror = e => reject(new Error(e.message || 'генератор не запустился'));
-      painter.onmessage = ({ data }) => {
-        if (data.status) return status(data.status);
-        data.error ? reject(new Error(data.error)) : resolve(data.image);
-      };
-      painter.postMessage({ prompt });
-    });
-    const src = URL.createObjectURL(image);
-    const img = new Image(); img.src = src; img.alt = request;
-    const link = document.createElement('a'); link.href = src; link.download = 'picture.png'; link.textContent = 'Скачать';
-    el.replaceChildren(img, link);
-    img.onload = () => { $('chat').scrollTop = 1e9; };
+    if (BANNED.test(english)) throw new Error('такие картинки приложение не рисует');
+    // Освобождаем память: вместе две большие модели на телефон не помещаются
+    if (llm) { reload = true; await llm.exit(); llm = null; loaded = null; }
+    const prompt = english.replace(/[.\s]+$/, '') + STYLES[$('style').value];
+    const { images } = await order({ prompt, count: Number($('count').value) });
+    el.replaceChildren();
+    const note = document.createElement('small');
+    note.textContent = 'Понял так: ' + english;
+    el.append(note);
+    for (const image of images) {
+      const src = URL.createObjectURL(image);
+      const img = new Image(); img.src = src; img.alt = request;
+      img.onload = () => { $('chat').scrollTop = 1e9; };
+      const link = document.createElement('a'); link.href = src; link.download = 'picture.png'; link.textContent = 'Скачать';
+      el.append(img, link);
+    }
+    const again = document.createElement('button');
+    again.textContent = '🔁 Ещё варианты';
+    again.onclick = () => draw(request);
+    el.append(document.createElement('br'), again);
     status('Картинка готова');
   } catch (e) {
     console.error(e);
@@ -258,8 +313,50 @@ async function draw(request) {
     status('Картинка не нарисована');
   }
   painter?.terminate(); painter = null;
-  busy = false; buttons();
+  busy = false; buttons(); awake(false);
   if (reload) await load(); // возвращаем модель для разговора
+}
+
+// ---------- Экран не гаснет, пока идёт работа (иначе генерация обрывается) ----------
+let lock = null;
+async function awake(on) {
+  try {
+    if (on) lock = await navigator.wakeLock?.request('screen');
+    else { await lock?.release(); lock = null; }
+  } catch {}
+}
+
+// ---------- Поиск в интернете ----------
+async function search(query) {
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(12000)]);
+  const key = $('serper').value.trim();
+  if (key) {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST', signal,
+      headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q: query, gl: 'ru', hl: 'ru' }),
+    });
+    if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'ключ Serper не подошёл' : 'поиск ответил ошибкой ' + res.status);
+    const data = await res.json(), box = data.answerBox, graph = data.knowledgeGraph;
+    const items = [];
+    if (box) items.push({ title: box.title || 'Ответ Google', text: box.answer || box.snippet || '', link: box.link });
+    if (graph) items.push({ title: graph.title, text: graph.description || '', link: graph.descriptionLink });
+    for (const o of (data.organic || []).slice(0, 5)) items.push({ title: o.title, text: (o.date ? o.date + '. ' : '') + (o.snippet || ''), link: o.link });
+    return { engine: 'Google', items };
+  }
+  const res = await fetch('https://ru.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=3' +
+    '&prop=extracts&exintro=1&explaintext=1&exlimit=3&gsrsearch=' + encodeURIComponent(query), { signal });
+  const pages = Object.values((await res.json()).query?.pages || {}).sort((a, b) => a.index - b.index);
+  return { engine: 'Википедия', items: pages.map(p => ({ title: p.title, text: (p.extract || '').slice(0, 700), link: 'https://ru.wikipedia.org/?curid=' + p.pageid })) };
+}
+
+const SMALLTALK = /^\s*(привет|здравствуй|спасибо|пока|как дела|как ты|ок|понятно|ясно|хорошо)(?=[\s,!.?)]|$)/i;
+
+function searchQuery(question) {
+  const before = history.filter(m => m.role === 'user').at(-1)?.content || '';
+  // короткое уточнение («а сколько ему лет?») ищем вместе с прошлым вопросом
+  const follow = /^(а|и|он|она|они|это)(?=\s)/i.test(question) && before.length < 150;
+  return (follow ? before + ' ' + question : question).slice(0, 250);
 }
 
 // ---------- Ответ модели ----------
@@ -274,78 +371,137 @@ function recent() {
     : { role: m.role, content: m.content });
 }
 
+// Модель застряла и повторяет одно и то же?
+function looped(text) {
+  if (text.length < 300) return false;
+  const tail = text.slice(-70);
+  return text.slice(-1500).split(tail).length > 3;
+}
+
+function folding(title, body) {
+  const box = document.createElement('details');
+  const head = document.createElement('summary');
+  head.textContent = title;
+  box.append(head, body);
+  return box;
+}
+
 async function ask(question) {
   if (!llm || busy || (!question && !attachment)) return;
   const file = attachment;
   const typed = !!question;
-  question ||= file?.image ? 'Реши задания на этом фото. В тесте для каждого вопроса назови правильный вариант и коротко объясни. Если заданий нет, опиши фото.' : 'Кратко перескажи файл.';
+  question ||= file?.image ? 'Реши задания на этом фото по порядку. В тесте для каждого вопроса назови правильный вариант и коротко объясни, в задаче покажи решение по шагам. Если заданий нет, опиши фото.' : 'Кратко перескажи файл.';
   setAttachment(null);
-  busy = true; abort = new AbortController(); buttons();
-  const reading = abort;
+  busy = true; abort = new AbortController(); buttons(); hush(); awake(true);
+  const user = abort;
   const seen = file?.scan ? await readPhoto(file.scan) : '';
-  busy = false;
-  if (reading.signal.aborted) { buttons(); return status('Остановлено'); }
-  if (file?.image && !vision && !seen) { buttons(); return status('Не смог прочитать текст на фото. Снимите ближе и ровнее.'); }
+  const finish = () => { busy = false; buttons(); awake(false); };
+  if (user.signal.aborted) { finish(); return status('Остановлено'); }
+  if (file?.image && !vision && !seen) { finish(); return status('Не смог прочитать текст на фото. Снимите ближе и ровнее.'); }
+
   bubble('user', file ? file.label + (typed ? '\n' + question : '') : question);
+  const el = bubble('assistant');
+  if (seen) el.append(folding('Распознанный текст', Object.assign(document.createElement('div'), { textContent: seen })));
+  const out = document.createElement('div');
+  const wait = label => {
+    out.innerHTML = '<div class="wait"><i class="orb"></i><span></span></div>';
+    out.querySelector('span').textContent = label;
+  };
+  el.append(out);
+
+  // Поиск идёт только для обычных вопросов, не для фото и файлов
+  let found = '';
+  if (toggled('web') && typed && !file && question.length > 6 && !SMALLTALK.test(question)) {
+    wait('Ищу в интернете…'); status('Ищу в интернете…');
+    try {
+      const { engine, items } = await search(searchQuery(question));
+      if (items.length) {
+        found = items.map((x, i) => `${i + 1}. ${x.title}: ${x.text}`).join('\n').slice(0, 3000);
+        const list = document.createElement('div');
+        for (const x of items) {
+          if (!/^https?:\/\//.test(x.link || '')) continue;
+          const link = Object.assign(document.createElement('a'), { href: x.link, textContent: x.title, target: '_blank', rel: 'noopener' });
+          list.append(link, document.createElement('br'));
+        }
+        out.before(folding('Источники: ' + engine, list));
+      }
+    } catch (e) {
+      console.error(e);
+      if (!user.signal.aborted) el.prepend(Object.assign(document.createElement('small'), { textContent: 'Поиск не сработал: ' + (e?.message || e) }));
+    }
+  }
+
   const source = file?.text || seen;
   const entry = { role: 'user', content: source ? `${seen ? 'Текст с фото (распознан, возможны опечатки)' : file.label}:\n${source}\n\nЗадание: ${question}` : question };
   history.push(entry);
   if (file?.image && vision) lastImage = { entry, data: file.image };
-  const el = bubble('assistant');
-  if (seen) {
-    const found = document.createElement('details');
-    found.innerHTML = '<summary>Распознанный текст</summary><div></div>';
-    found.lastChild.textContent = seen;
-    el.append(found);
-  }
-  const thought = document.createElement('details');
-  thought.innerHTML = '<summary>Размышления</summary><div></div>';
-  const out = document.createElement('div');
-  const wait = document.createElement('div');
-  wait.className = 'wait';
-  wait.innerHTML = '<i class="orb"></i><span></span>';
-  wait.lastChild.textContent = thinking ? 'Думает…' : 'Печатает…';
-  out.append(wait);
-  el.append(out);
-  let raw = '', reasoning = '', answer = '', spoken = 0, pieces = 0, first = 0;
-  status(thinking ? 'Думаю…' : 'Отвечаю…');
-  try {
-    const stream = await llm.createChatCompletion({
-      messages: [{ role: 'system', content: SYSTEM + ($('custom').value.trim() ? '\nПожелания пользователя: ' + $('custom').value.trim() : '') }, ...recent()],
-      stream: true,
-      max_tokens: Math.max(Number($('length').value), file?.image ? 900 : 0) + (thinking ? 1000 : 0),
-      temperature: file?.image ? 0.2 : Number($('temp').value), top_p: 0.8, top_k: 20, presence_penalty: 1.1,
-      chat_template_kwargs: { enable_thinking: thinking },
-      abortSignal: abort.signal,
-    });
-    for await (const chunk of stream) {
-      const d = chunk.choices?.[0]?.delta || {};
-      if (d.content || d.reasoning_content) { pieces++; first ||= Date.now(); }
-      reasoning += d.reasoning_content || '';
-      raw += d.content || '';
-      // на случай, если размышления пришли прямо в тексте внутри <think>
-      const parts = raw.split('</think>');
-      let inline = '';
-      if (parts.length > 1) { inline = parts[0]; answer = parts.slice(1).join(''); }
-      else if (raw.trimStart().startsWith('<think>')) { inline = raw; answer = ''; }
-      else answer = raw;
-      answer = answer.trimStart();
-      const t = (reasoning || inline.replace('<think>', '')).trim();
-      if (t) { if (!thought.isConnected) out.before(thought); thought.lastChild.textContent = t; }
-      if (answer) out.textContent = answer;
-      const m = answer.slice(spoken).match(/^[\s\S]*[.!?…\n](?=\s)/);
-      if (m) { say(m[0]); spoken += m[0].length; }
-      $('chat').scrollTop = 1e9;
+
+  const thought = document.createElement('div');
+  const thoughts = folding('Размышления', thought);
+  const custom = $('custom').value.trim();
+  let answer = '', spoken = 0, pieces = 0, first = 0, failed = '';
+
+  // Одна попытка ответа. Возвращает true, если модель зациклилась в размышлениях
+  async function attempt(think) {
+    const budget = Number($('budget').value);
+    const messages = [{ role: 'system', content: system() + (custom ? '\nПожелания пользователя: ' + custom : '') }, ...recent()];
+    if (found) {
+      messages[messages.length - 1].content = `${question}\n\nРезультаты поиска в интернете:\n${found}\n\n` +
+        'Ответь на вопрос, опираясь на эти результаты. Если ответа в них нет, так и скажи.';
     }
-  } catch (e) {
-    if (!abort.signal.aborted) { console.error(e); status('Ошибка: ' + (e?.message || e)); }
+    const local = new AbortController();
+    user.signal.addEventListener('abort', () => local.abort(), { once: true });
+    let raw = '', reasoning = '', thinkingPieces = 0, stuck = false;
+    wait(think ? 'Думает…' : 'Печатает…'); status(think ? 'Думаю…' : 'Отвечаю…');
+    try {
+      const stream = await llm.createChatCompletion({
+        messages, stream: true,
+        max_tokens: Math.max(Number($('length').value), file?.image ? 900 : 0) + (think ? budget + 100 : 0),
+        // настройки против повторов из описания модели Qwen3.5
+        temperature: file?.image ? 0.3 : think ? 0.6 : Number($('temp').value),
+        top_p: think ? 0.95 : 0.8, top_k: 20,
+        presence_penalty: think ? 1.5 : file ? 1 : 1.2,
+        thinking_budget_tokens: budget,
+        chat_template_kwargs: { enable_thinking: think },
+        abortSignal: local.signal,
+      });
+      for await (const chunk of stream) {
+        const d = chunk.choices?.[0]?.delta || {};
+        if (d.content || d.reasoning_content) { pieces++; first ||= Date.now(); }
+        reasoning += d.reasoning_content || '';
+        raw += d.content || '';
+        const parts = raw.split('</think>');
+        let inline = '';
+        if (parts.length > 1) { inline = parts[0]; answer = parts.slice(1).join(''); }
+        else if (raw.trimStart().startsWith('<think>')) { inline = raw; answer = ''; }
+        else answer = raw;
+        answer = answer.trimStart();
+        const t = (reasoning || inline.replace('<think>', '')).trim();
+        if (t) { if (!thoughts.isConnected) out.before(thoughts); thought.textContent = t; }
+        if (answer) out.textContent = answer;
+        // если думает дольше положенного или повторяется, прерываем
+        else if (think && (++thinkingPieces > budget + 150 || looped(t))) { stuck = true; local.abort(); break; }
+        if (looped(answer)) { answer = answer.slice(0, -140) + '…'; local.abort(); break; }
+        const m = answer.slice(spoken).match(/^[\s\S]*[.!?…\n](?=\s)/);
+        if (m) { say(m[0]); spoken += m[0].length; }
+        $('chat').scrollTop = 1e9;
+      }
+    } catch (e) {
+      if (!local.signal.aborted) { console.error(e); failed = e?.message || String(e); }
+    }
+    return stuck;
   }
-  if (!abort.signal.aborted) say(answer.slice(spoken));
+
+  if (!user.signal.aborted) {
+    const stuck = await attempt(thinking);
+    if ((stuck || (thinking && !answer)) && !user.signal.aborted && !failed) await attempt(false);
+  }
+  if (!user.signal.aborted) say(answer.slice(spoken));
   out.textContent = answer || '(нет ответа)';
   if (answer) history.push({ role: 'assistant', content: answer }); else history.pop();
   save();
-  busy = false; buttons();
-  if (!$('status').textContent.startsWith('Ошибка')) status('Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
+  finish();
+  status(failed ? 'Ошибка: ' + failed : 'Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
   await queue;
 }
 
@@ -438,7 +594,8 @@ $('mic').onclick = () => {
   voiceMode = true; buttons(); voiceLoop();
 };
 for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking = v; if (!v) hush(); }], ['gpu', () => { loaded = null; buttons(); }],
-  ['draw', v => { drawing = v; $('text').placeholder = v ? 'Нарисовать…' : 'Сообщение'; buttons(); }]]) {
+  ['draw', v => { drawing = v; $('paint').hidden = !v; $('text').placeholder = v ? 'Что нарисовать?' : 'Сообщение'; buttons(); }],
+  ['web', v => status(v ? 'Поиск в интернете включён' : 'Поиск выключен: всё остаётся на телефоне')]]) {
   $(id).onclick = () => {
     const on = $(id).classList.toggle('on');
     $(id).setAttribute('aria-pressed', on);
@@ -452,15 +609,17 @@ const toggled = id => $(id).classList.contains('on');
 function keep() {
   try {
     localStorage.setItem('settings', JSON.stringify({ model: $('model').value, length: $('length').value,
-      temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak'), gpu: toggled('gpu') }));
+      temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak'), gpu: toggled('gpu'),
+      web: toggled('web'), budget: $('budget').value, style: $('style').value, count: $('count').value, serper: $('serper').value.trim() }));
   } catch {}
 }
 try {
   const saved = JSON.parse(localStorage.getItem('settings')) || {};
-  for (const id of ['model', 'length', 'temp', 'custom']) if (saved[id] !== undefined) $(id).value = saved[id];
-  for (const id of ['think', 'speak', 'gpu']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
+  for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'serper']) if (saved[id] !== undefined) $(id).value = saved[id];
+  for (const id of ['think', 'speak', 'gpu', 'web']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
-for (const id of ['length', 'temp', 'custom']) $(id).onchange = keep;
+status('Выберите модель внизу и нажмите «Загрузить».');
+for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'serper']) $(id).onchange = keep;
 $('model').onchange = () => { keep(); buttons(); };
 $('gear').onclick = () => $('settings').showModal();
 $('close').onclick = () => $('settings').close();
