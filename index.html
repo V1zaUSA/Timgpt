@@ -31,6 +31,8 @@ h1{margin:0;font-size:17px}
 .user{align-self:flex-end;border-bottom-right-radius:8px;background:linear-gradient(135deg,rgba(100,140,255,.6),rgba(165,85,255,.5))}
 .assistant{align-self:flex-start;border-bottom-left-radius:8px}
 @keyframes pop{from{opacity:0;transform:translateY(10px) scale(.96)}}
+.msg img{display:block;width:100%;border-radius:16px;margin:6px 0}
+.msg a{color:#9fd8ff}
 details{font-size:13px;color:var(--mut);margin-bottom:4px}
 .wait{display:flex;align-items:center;gap:10px;color:var(--mut)}
 .orb{width:26px;height:26px;border-radius:50%;background:conic-gradient(#6ee7ff,#8b7bff,#ff7ac8,#6ee7ff);filter:blur(1px);box-shadow:0 0 16px #8b7bff;animation:spin 1.4s linear infinite,pulse 1.4s ease-in-out infinite}
@@ -39,7 +41,7 @@ details{font-size:13px;color:var(--mut);margin-bottom:4px}
 .wait span{background:linear-gradient(90deg,#8e97b8 30%,#fff 50%,#8e97b8 70%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 1.6s linear infinite}
 @keyframes shine{to{background-position:-200% 0}}
 footer{margin:0 8px max(8px,env(safe-area-inset-bottom));padding:8px;border-radius:30px;display:flex;flex-direction:column;gap:8px}
-.row{display:flex;gap:6px;align-items:center}
+.row{display:flex;gap:5px;align-items:center}
 .icon{flex:none;width:44px;height:44px;padding:0}
 #model{flex:1;min-width:0;font-size:14px;padding:9px 6px}
 #load,#think{flex:none;font-size:13px;padding:9px 10px}
@@ -63,7 +65,7 @@ dialog textarea{width:100%;border-radius:18px;margin-top:6px}
 <div class="blob" style="--c:#b84dff;top:20vh;right:-45vmax;animation-delay:-6s"></div>
 <div class="blob" style="--c:#12b5a5;bottom:-35vmax;left:-20vmax;animation-delay:-11s"></div>
 <header class="glass">
-  <h1>Мини ИИ</h1>
+  <h1>Мини ИИ <small>v3</small></h1>
   <div id="status">Выберите модель внизу и нажмите «Загрузить».</div>
 </header>
 <main id="chat" aria-live="polite"></main>
@@ -81,6 +83,7 @@ dialog textarea{width:100%;border-radius:18px;margin-top:6px}
   <div id="chip" class="row" hidden><span></span><button id="unattach" class="icon" aria-label="Убрать вложение">✕</button></div>
   <div class="row">
     <button id="attach" class="icon" aria-label="Добавить фото или файл">📎</button>
+    <button id="draw" class="icon" aria-pressed="false" aria-label="Нарисовать картинку">🎨</button>
     <input id="file" type="file" hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.js,.py,.html,.css,.xml,.log">
     <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
     <button id="mic" class="icon" disabled aria-label="Голосовой разговор">🎤</button>
@@ -90,6 +93,7 @@ dialog textarea{width:100%;border-radius:18px;margin-top:6px}
 <dialog id="settings" class="glass">
   <h1>Настройки</h1>
   <label>Озвучивать ответы <button id="speak" aria-pressed="true" class="on">Озвучка</button></label>
+  <label>Видеокарта для ответов <button id="gpu" aria-pressed="true" class="on">Быстрее</button></label>
   <label>Длина ответа
     <select id="length"><option value="250">Короткие</option><option value="500" selected>Обычные</option><option value="900">Подробные</option></select>
   </label>

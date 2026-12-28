@@ -13,7 +13,7 @@ const status = t => {
 
 let llm = null, stt = null, abort = null, busy = false, thinking = false, speaking = true;
 let voiceMode = false, stopRec = null;
-let loaded = null, attachment = null, lastImage = null, vision = false;
+let drawing = false, loaded = null, attachment = null, lastImage = null, vision = false;
 let history = [];
 try { history = JSON.parse(localStorage.getItem('history')) || []; } catch {}
 
@@ -38,7 +38,7 @@ history.forEach(m => bubble(m.role, m.content.length > 600 ? m.content.slice(0, 
 const save = () => { try { localStorage.setItem('history', JSON.stringify(history.slice(-40))); } catch {} };
 
 function buttons() {
-  $('send').disabled = !llm;
+  $('send').disabled = !llm && !drawing && !busy;
   $('send').textContent = busy ? '■' : '➤';
   $('mic').disabled = !llm;
   $('mic').classList.toggle('on', voiceMode);
@@ -55,31 +55,36 @@ async function load() {
     if (llm) { await llm.exit(); llm = null; }
     navigator.storage?.persist?.();
     const create = () => new Wllama({ default: WLLAMA + '/wasm/wllama.wasm' }, { allowOffline: true });
-    const next = create();
     const cores = navigator.hardwareConcurrency || 4;
     const url = MODELS[$('model').value];
+    const mmprojUrl = url.replace(/[^/]+$/, 'mmproj-F16.gguf');
     const params = {
       n_ctx: 4096,
-      n_gpu_layers: 0, // считаем только на процессоре
       n_parallel: 1,
       n_threads: window.crossOriginIsolated ? Math.max(2, Math.min(4, Math.floor(cores / 2))) : 1,
       progressCallback: ({ loaded, total }) =>
         status(`Модель: ${Math.round(loaded / total * 100)}% из ${(total / 1e9).toFixed(2)} ГБ`),
     };
-    let model = next;
-    try {
-      await model.loadModelFromUrl({ url, mmprojUrl: url.replace(/[^/]+$/, 'mmproj-F16.gguf') }, params);
-      vision = true;
-    } catch (e) {
-      console.error(e);
-      await model.exit().catch(() => {});
+    // Пробуем с видеокартой, потом только процессор, потом без зрения
+    const tries = [[0, true], [0, false]];
+    if (toggled('gpu') && navigator.gpu) tries.unshift([99999, true]);
+    let model, layers;
+    for (const [n, see] of tries) {
       model = create();
-      await model.loadModelFromUrl({ url }, params);
-      vision = false;
+      try {
+        await model.loadModelFromUrl(see ? { url, mmprojUrl } : { url }, { ...params, n_gpu_layers: n });
+        vision = see; layers = n;
+        break;
+      } catch (e) {
+        console.error(e);
+        await model.exit().catch(() => {});
+        model = null;
+        if (!see) throw e;
+      }
     }
     llm = model;
     loaded = $('model').value;
-    status('Готово. Всё считается на этом телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)') + (vision ? '' : ' Фото не поддерживаются: не загрузилась часть модели для зрения.'));
+    status('Готово (' + (layers ? 'видеокарта' : 'процессор') + '). Всё считается на телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)') + (vision ? '' : ' Фото не поддерживаются: не загрузилась часть модели для зрения.'));
   } catch (e) {
     console.error(e);
     status('Не удалось загрузить: ' + (e?.message || e));
@@ -113,14 +118,14 @@ function hush() { speechRun++; window.speechSynthesis?.cancel(); queue = Promise
 // ---------- Вложения: всё читается на телефоне ----------
 const LIMIT = 5000; // столько символов файла помещается в память маленькой модели
 
-async function shrink(file) {
+async function shrink(file, side) {
   const bmp = await createImageBitmap(file);
-  const k = Math.min(1, 512 / Math.max(bmp.width, bmp.height)); // меньше фото = быстрее ответ
+  const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
-  return blob.arrayBuffer();
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+  return blob;
 }
 
 async function readText(file) {
@@ -166,7 +171,9 @@ $('file').onchange = async () => {
   try {
     status('Читаю файл…');
     if (file.type.startsWith('image/')) {
-      setAttachment({ label: '🖼 ' + file.name, image: await shrink(file) });
+      setAttachment({ label: '🖼 ' + file.name,
+        image: await (await shrink(file, 1024)).arrayBuffer(), // для «зрения» модели
+        scan: await shrink(file, 2000) }); // для распознавания текста
     } else {
       const text = (await readText(file)).trim();
       if (!text) throw new Error('в файле нет текста (скан?) — прикрепите его как фото');
@@ -179,6 +186,81 @@ $('file').onchange = async () => {
     status('Не получилось прочитать: ' + (e?.message || e));
   }
 };
+
+// ---------- Распознавание текста на фото (для тестов и задач) ----------
+let ocr = null;
+async function readPhoto(blob) {
+  try {
+    if (!ocr) {
+      const mod = await import('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js');
+      ocr = await (mod.default || mod).createWorker(['rus', 'eng'], 1, {
+        logger: m => m.status === 'recognizing text' && status(`Читаю текст на фото: ${Math.round(m.progress * 100)}%`),
+      });
+    }
+    const { data } = await ocr.recognize(blob);
+    return data.confidence > 35 ? data.text.trim().slice(0, 3500) : '';
+  } catch (e) {
+    console.error(e);
+    return '';
+  }
+}
+
+// ---------- Рисование картинок ----------
+const BANNED = /nude|naked|nsfw|porn|sex|erotic|topless|undress|genital|breast|гол(ый|ая|ые|ую|ой)|обнаж|порно|секс|эрот/i;
+let painter = null;
+
+async function draw(request) {
+  if (busy || !request) return;
+  if (BANNED.test(request)) return status('Такие картинки приложение не рисует.');
+  if (!llm && /[а-яё]/i.test(request)) return status('Сначала нажмите «Загрузить»: модель переведёт описание на английский.');
+  busy = true; abort = new AbortController(); buttons(); hush();
+  bubble('user', '🎨 ' + request);
+  const el = bubble('assistant');
+  el.innerHTML = '<div class="wait"><i class="orb"></i><span>Рисую…</span></div>';
+  const reload = !!llm;
+  try {
+    let prompt = request;
+    if (/[а-яё]/i.test(request)) {
+      status('Перевожу описание…');
+      const res = await llm.createChatCompletion({
+        messages: [
+          { role: 'system', content: 'Translate the picture description into English. Reply with the translation only.' },
+          { role: 'user', content: request },
+        ],
+        max_tokens: 80, temperature: 0.1,
+        chat_template_kwargs: { enable_thinking: false },
+        abortSignal: abort.signal,
+      });
+      prompt = res.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+    }
+    if (BANNED.test(prompt)) throw new Error('такие картинки приложение не рисует');
+    // Освобождаем память: вместе две модели на телефон не помещаются
+    if (llm) { await llm.exit(); llm = null; loaded = null; }
+    const image = await new Promise((resolve, reject) => {
+      painter = new Worker('img-worker.js', { type: 'module' });
+      abort.signal.addEventListener('abort', () => reject(new Error('остановлено')));
+      painter.onerror = e => reject(new Error(e.message || 'генератор не запустился'));
+      painter.onmessage = ({ data }) => {
+        if (data.status) return status(data.status);
+        data.error ? reject(new Error(data.error)) : resolve(data.image);
+      };
+      painter.postMessage({ prompt });
+    });
+    const src = URL.createObjectURL(image);
+    const img = new Image(); img.src = src; img.alt = request;
+    const link = document.createElement('a'); link.href = src; link.download = 'picture.png'; link.textContent = 'Скачать';
+    el.replaceChildren(img, link);
+    img.onload = () => { $('chat').scrollTop = 1e9; };
+    status('Картинка готова');
+  } catch (e) {
+    console.error(e);
+    el.textContent = 'Не получилось нарисовать: ' + (e?.message || e);
+    status('Картинка не нарисована');
+  }
+  painter?.terminate(); painter = null;
+  busy = false; buttons();
+  if (reload) await load(); // возвращаем модель для разговора
+}
 
 // ---------- Ответ модели ----------
 // Последние сообщения, которые помещаются в память модели
@@ -195,15 +277,27 @@ function recent() {
 async function ask(question) {
   if (!llm || busy || (!question && !attachment)) return;
   const file = attachment;
-  if (file?.image && !vision) return status('Эта модель сейчас не видит фото. Нажмите «Загрузить» ещё раз с интернетом.');
-  question ||= file?.image ? 'Что на этом фото?' : 'Кратко перескажи файл.';
+  const typed = !!question;
+  question ||= file?.image ? 'Реши задания на этом фото. В тесте для каждого вопроса назови правильный вариант и коротко объясни. Если заданий нет, опиши фото.' : 'Кратко перескажи файл.';
   setAttachment(null);
-  busy = true; abort = new AbortController(); buttons(); hush();
-  bubble('user', file ? file.label + '\n' + question : question);
-  const entry = { role: 'user', content: file?.text ? `${file.label}:\n${file.text}\n\nВопрос: ${question}` : question };
+  busy = true; abort = new AbortController(); buttons();
+  const reading = abort;
+  const seen = file?.scan ? await readPhoto(file.scan) : '';
+  busy = false;
+  if (reading.signal.aborted) { buttons(); return status('Остановлено'); }
+  if (file?.image && !vision && !seen) { buttons(); return status('Не смог прочитать текст на фото. Снимите ближе и ровнее.'); }
+  bubble('user', file ? file.label + (typed ? '\n' + question : '') : question);
+  const source = file?.text || seen;
+  const entry = { role: 'user', content: source ? `${seen ? 'Текст с фото (распознан, возможны опечатки)' : file.label}:\n${source}\n\nЗадание: ${question}` : question };
   history.push(entry);
-  if (file?.image) lastImage = { entry, data: file.image };
+  if (file?.image && vision) lastImage = { entry, data: file.image };
   const el = bubble('assistant');
+  if (seen) {
+    const found = document.createElement('details');
+    found.innerHTML = '<summary>Распознанный текст</summary><div></div>';
+    found.lastChild.textContent = seen;
+    el.append(found);
+  }
   const thought = document.createElement('details');
   thought.innerHTML = '<summary>Размышления</summary><div></div>';
   const out = document.createElement('div');
@@ -219,8 +313,8 @@ async function ask(question) {
     const stream = await llm.createChatCompletion({
       messages: [{ role: 'system', content: SYSTEM + ($('custom').value.trim() ? '\nПожелания пользователя: ' + $('custom').value.trim() : '') }, ...recent()],
       stream: true,
-      max_tokens: Number($('length').value) + (thinking ? 1000 : 0),
-      temperature: Number($('temp').value), top_p: 0.8, top_k: 20, presence_penalty: 1.1,
+      max_tokens: Math.max(Number($('length').value), file?.image ? 900 : 0) + (thinking ? 1000 : 0),
+      temperature: file?.image ? 0.2 : Number($('temp').value), top_p: 0.8, top_k: 20, presence_penalty: 1.1,
       chat_template_kwargs: { enable_thinking: thinking },
       abortSignal: abort.signal,
     });
@@ -237,7 +331,7 @@ async function ask(question) {
       else answer = raw;
       answer = answer.trimStart();
       const t = (reasoning || inline.replace('<think>', '')).trim();
-      if (t) { if (!thought.isConnected) el.prepend(thought); thought.lastChild.textContent = t; }
+      if (t) { if (!thought.isConnected) out.before(thought); thought.lastChild.textContent = t; }
       if (answer) out.textContent = answer;
       const m = answer.slice(spoken).match(/^[\s\S]*[.!?…\n](?=\s)/);
       if (m) { say(m[0]); spoken += m[0].length; }
@@ -331,10 +425,10 @@ function stopAll() { voiceMode = false; stopRec?.(); abort?.abort(); hush(); but
 $('load').onclick = load;
 $('send').onclick = () => {
   if (busy) return stopAll();
-  if (!llm) return;
+  if (!llm && !drawing) return;
   const q = $('text').value.trim();
   $('text').value = '';
-  ask(q);
+  drawing ? draw(q) : ask(q);
 };
 $('mic').onclick = () => {
   if (voiceMode) return stopAll();
@@ -343,7 +437,8 @@ $('mic').onclick = () => {
   window.speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
   voiceMode = true; buttons(); voiceLoop();
 };
-for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking = v; if (!v) hush(); }]]) {
+for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking = v; if (!v) hush(); }], ['gpu', () => { loaded = null; buttons(); }],
+  ['draw', v => { drawing = v; $('text').placeholder = v ? 'Нарисовать…' : 'Сообщение'; buttons(); }]]) {
   $(id).onclick = () => {
     const on = $(id).classList.toggle('on');
     $(id).setAttribute('aria-pressed', on);
@@ -357,13 +452,13 @@ const toggled = id => $(id).classList.contains('on');
 function keep() {
   try {
     localStorage.setItem('settings', JSON.stringify({ model: $('model').value, length: $('length').value,
-      temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak') }));
+      temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak'), gpu: toggled('gpu') }));
   } catch {}
 }
 try {
   const saved = JSON.parse(localStorage.getItem('settings')) || {};
   for (const id of ['model', 'length', 'temp', 'custom']) if (saved[id] !== undefined) $(id).value = saved[id];
-  for (const id of ['think', 'speak']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
+  for (const id of ['think', 'speak', 'gpu']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
 for (const id of ['length', 'temp', 'custom']) $(id).onchange = keep;
 $('model').onchange = () => { keep(); buttons(); };
