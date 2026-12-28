@@ -27,6 +27,8 @@ button:disabled{opacity:.45}
 .user{align-self:flex-end;background:var(--acc);color:#fff}
 .assistant{align-self:flex-start;background:var(--card);border:1px solid var(--line)}
 details{font-size:13px;color:var(--mut);margin-bottom:4px}
+#chip{font-size:13px;margin-bottom:6px;justify-content:space-between}
+#chip[hidden]{display:none}
 #text{flex:1;min-width:0;resize:none}
 </style>
 </head>
@@ -46,7 +48,10 @@ details{font-size:13px;color:var(--mut);margin-bottom:4px}
 </header>
 <main id="chat" aria-live="polite"></main>
 <footer>
+  <div id="chip" class="row" hidden><span></span><button id="unattach" aria-label="Убрать вложение">✕</button></div>
   <div class="row" style="flex-wrap:nowrap">
+    <button id="attach" aria-label="Добавить фото или файл">📎</button>
+    <input id="file" type="file" hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.js,.py,.html,.css,.xml,.log">
     <button id="mic" disabled aria-label="Голосовой разговор">🎤</button>
     <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
     <button id="send" class="main" disabled>➤</button>

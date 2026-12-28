@@ -1,4 +1,4 @@
-const WLLAMA = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@3.13.0/esm';
+const WLLAMA = 'https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm';
 const MODELS = {
   '0.8B': 'https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf',
   '2B': 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf',
@@ -9,6 +9,7 @@ const status = t => { $('status').textContent = t; };
 
 let llm = null, stt = null, abort = null, busy = false, thinking = false, speaking = true;
 let voiceMode = false, stopRec = null;
+let attachment = null, lastImage = null, vision = false;
 let history = [];
 try { history = JSON.parse(localStorage.getItem('history')) || []; } catch {}
 
@@ -29,7 +30,7 @@ function bubble(role, content = '') {
   $('chat').scrollTop = 1e9;
   return el;
 }
-history.forEach(m => bubble(m.role, m.content));
+history.forEach(m => bubble(m.role, m.content.length > 600 ? m.content.slice(0, 200) + '…' : m.content));
 const save = () => { try { localStorage.setItem('history', JSON.stringify(history.slice(-40))); } catch {} };
 
 function buttons() {
@@ -47,18 +48,31 @@ async function load() {
     const { Wllama } = await import(WLLAMA + '/index.js');
     if (llm) { await llm.exit(); llm = null; }
     navigator.storage?.persist?.();
-    const next = new Wllama({ default: WLLAMA + '/wasm/wllama.wasm' });
+    const create = () => new Wllama({ default: WLLAMA + '/wasm/wllama.wasm' }, { allowOffline: true });
+    const next = create();
     const cores = navigator.hardwareConcurrency || 4;
-    await next.loadModelFromUrl(MODELS[$('model').value], {
+    const url = MODELS[$('model').value];
+    const params = {
       n_ctx: 4096,
       n_gpu_layers: 0, // считаем только на процессоре
       n_parallel: 1,
       n_threads: window.crossOriginIsolated ? Math.max(2, Math.min(4, Math.floor(cores / 2))) : 1,
       progressCallback: ({ loaded, total }) =>
         status(`Модель: ${Math.round(loaded / total * 100)}% из ${(total / 1e9).toFixed(2)} ГБ`),
-    });
-    llm = next;
-    status('Готово. Всё считается на этом телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)'));
+    };
+    let model = next;
+    try {
+      await model.loadModelFromUrl({ url, mmprojUrl: url.replace(/[^/]+$/, 'mmproj-F16.gguf') }, params);
+      vision = true;
+    } catch (e) {
+      console.error(e);
+      await model.exit().catch(() => {});
+      model = create();
+      await model.loadModelFromUrl({ url }, params);
+      vision = false;
+    }
+    llm = model;
+    status('Готово. Всё считается на этом телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)') + (vision ? '' : ' Фото не поддерживаются: не загрузилась часть модели для зрения.'));
   } catch (e) {
     console.error(e);
     status('Не удалось загрузить: ' + (e?.message || e));
@@ -89,23 +103,110 @@ function say(text) {
 }
 function hush() { speechRun++; window.speechSynthesis?.cancel(); queue = Promise.resolve(); }
 
+// ---------- Вложения: всё читается на телефоне ----------
+const LIMIT = 5000; // столько символов файла помещается в память маленькой модели
+
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, 512 / Math.max(bmp.width, bmp.height)); // меньше фото = быстрее ответ
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  return blob.arrayBuffer();
+}
+
+async function readText(file) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.pdf')) {
+    const base = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+    const pdfjs = await import(base + 'pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs';
+    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    let text = '';
+    for (let i = 1; i <= doc.numPages && text.length <= LIMIT; i++) {
+      const page = await (await doc.getPage(i)).getTextContent();
+      text += page.items.map(x => x.str + (x.hasEOL ? '\n' : '')).join('') + '\n';
+    }
+    return text;
+  }
+  if (name.endsWith('.docx')) {
+    if (!window.mammoth) await new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js';
+      s.crossOrigin = 'anonymous'; s.onload = ok; s.onerror = () => fail(new Error('нужен интернет при первом чтении DOCX'));
+      document.head.append(s);
+    });
+    return (await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() })).value;
+  }
+  const text = await file.text();
+  if (text.includes('\u0000')) throw new Error('этот формат не поддерживается');
+  return text;
+}
+
+function setAttachment(a) {
+  attachment = a;
+  $('chip').hidden = !a;
+  $('chip').firstElementChild.textContent = a ? a.label : '';
+}
+
+$('attach').onclick = () => $('file').click();
+$('unattach').onclick = () => setAttachment(null);
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  try {
+    status('Читаю файл…');
+    if (file.type.startsWith('image/')) {
+      setAttachment({ label: '🖼 ' + file.name, image: await shrink(file) });
+    } else {
+      const text = (await readText(file)).trim();
+      if (!text) throw new Error('в файле нет текста (скан?) — прикрепите его как фото');
+      setAttachment({ label: '📄 ' + file.name, text: text.slice(0, LIMIT) });
+      if (text.length > LIMIT) return status('Файл большой: возьму только начало.');
+    }
+    status('Добавлено. Напишите вопрос и нажмите ➤');
+  } catch (e) {
+    console.error(e);
+    status('Не получилось прочитать: ' + (e?.message || e));
+  }
+};
+
 // ---------- Ответ модели ----------
+// Последние сообщения, которые помещаются в память модели
+function recent() {
+  const list = history.slice(-7);
+  let size = list.reduce((n, m) => n + m.content.length, 0);
+  while (list.length > 1 && size > 6000) size -= list.shift().content.length;
+  while (list.length > 1 && list[0].role !== 'user') list.shift();
+  return list.map(m => m === lastImage?.entry
+    ? { role: m.role, content: [{ type: 'image', data: lastImage.data.slice(0) }, { type: 'text', text: m.content }] }
+    : { role: m.role, content: m.content });
+}
+
 async function ask(question) {
-  if (!llm || busy || !question) return;
+  if (!llm || busy || (!question && !attachment)) return;
+  const file = attachment;
+  if (file?.image && !vision) return status('Эта модель сейчас не видит фото. Нажмите «Загрузить» ещё раз с интернетом.');
+  question ||= file?.image ? 'Что на этом фото?' : 'Кратко перескажи файл.';
+  setAttachment(null);
   busy = true; abort = new AbortController(); buttons(); hush();
-  bubble('user', question);
-  history.push({ role: 'user', content: question });
+  bubble('user', file ? file.label + '\n' + question : question);
+  const entry = { role: 'user', content: file?.text ? `${file.label}:\n${file.text}\n\nВопрос: ${question}` : question };
+  history.push(entry);
+  if (file?.image) lastImage = { entry, data: file.image };
   const el = bubble('assistant');
   const thought = document.createElement('details');
   thought.innerHTML = '<summary>Размышления</summary><div></div>';
   const out = document.createElement('div');
   out.textContent = '…';
   el.append(out);
-  let raw = '', reasoning = '', answer = '', spoken = 0;
+  let raw = '', reasoning = '', answer = '', spoken = 0, pieces = 0, first = 0;
   status(thinking ? 'Думаю…' : 'Отвечаю…');
   try {
     const stream = await llm.createChatCompletion({
-      messages: [{ role: 'system', content: SYSTEM }, ...history.slice(-7)],
+      messages: [{ role: 'system', content: SYSTEM }, ...recent()],
       stream: true,
       max_tokens: thinking ? 1500 : 500,
       temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.1,
@@ -114,6 +215,7 @@ async function ask(question) {
     });
     for await (const chunk of stream) {
       const d = chunk.choices?.[0]?.delta || {};
+      if (d.content || d.reasoning_content) { pieces++; first ||= Date.now(); }
       reasoning += d.reasoning_content || '';
       raw += d.content || '';
       // на случай, если размышления пришли прямо в тексте внутри <think>
@@ -138,7 +240,7 @@ async function ask(question) {
   if (answer) history.push({ role: 'assistant', content: answer }); else history.pop();
   save();
   busy = false; buttons();
-  if (!$('status').textContent.startsWith('Ошибка')) status('Готово');
+  if (!$('status').textContent.startsWith('Ошибка')) status('Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
   await queue;
 }
 
@@ -218,6 +320,7 @@ function stopAll() { voiceMode = false; stopRec?.(); abort?.abort(); hush(); but
 $('load').onclick = load;
 $('send').onclick = () => {
   if (busy) return stopAll();
+  if (!llm) return;
   const q = $('text').value.trim();
   $('text').value = '';
   ask(q);
@@ -236,5 +339,5 @@ for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking
     set(on);
   };
 }
-$('clear').onclick = () => { stopAll(); history = []; save(); $('chat').replaceChildren(); };
+$('clear').onclick = () => { stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
 window.speechSynthesis?.getVoices();
