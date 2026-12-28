@@ -36,7 +36,7 @@ function bubble(role, content = '') {
   $('chat').scrollTop = 1e9;
   return el;
 }
-history.forEach(m => bubble(m.role, m.content.length > 600 ? m.content.slice(0, 200) + '…' : m.content));
+
 const save = () => { try { localStorage.setItem('history', JSON.stringify(history.slice(-40))); } catch {} };
 
 function buttons() {
@@ -404,6 +404,136 @@ function searchQuery(question) {
   return (follow ? before + ' ' + question : question).slice(0, 250);
 }
 
+// ---------- Код: отдельное окно, копирование и продолжение ----------
+const CODE_ASK = /html|css|javascript|python|java(?![а-яё])|скрипт|сайт|веб-?страниц|лендинг|калькулятор|(^|\s)код(а|ом|у)?(?![а-яё])|напиши (мне )?(игру|программу|страницу|функцию)|сделай (мне )?(игру|страницу)/i;
+const CODE_RULES = '\nКогда просят код, пиши рабочий и законченный код в блоке ```язык … ```. Без заглушек и «остальное без изменений». ' +
+  'HTML делай одним файлом: <!DOCTYPE html>, meta charset utf-8, meta viewport для телефона, CSS в <style>, JavaScript в <script>, без внешних библиотек. ' +
+  'Каждая кнопка должна работать. Пояснения — не больше двух предложений.';
+const CODE_TOKENS = 2000;
+
+// Делит ответ на обычный текст и блоки кода (незакрытый блок — тоже код)
+function split(text) {
+  if (/^\s*(<!doctype html|<html)/i.test(text)) text = '```html\n' + text.trimStart();
+  const parts = [], re = /```([\w+#.-]*)[^\n]*\n([\s\S]*?)(?:\n?```|$)/g;
+  let at = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > at) parts.push({ text: text.slice(at, m.index).trim() });
+    parts.push({ lang: m[1] || (/^\s*</.test(m[2]) ? 'html' : ''), code: m[2], open: !m[0].endsWith('```') });
+    at = re.lastIndex;
+  }
+  if (at < text.length) parts.push({ text: text.slice(at).trim() });
+  return parts.filter(p => p.code !== undefined || p.text);
+}
+
+function action(label, run) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = () => run(b);
+  return b;
+}
+
+async function copy(text, button) {
+  try { await navigator.clipboard.writeText(text); button.textContent = '✓ Скопировано'; }
+  catch { button.textContent = 'Не скопировалось'; }
+  setTimeout(() => { button.textContent = '📋 Копировать'; }, 2000);
+}
+
+function codeBox({ lang, code }) {
+  const box = Object.assign(document.createElement('div'), { className: 'code' });
+  const head = Object.assign(document.createElement('div'), { className: 'head' });
+  const pre = Object.assign(document.createElement('pre'), { textContent: code });
+  head.append(Object.assign(document.createElement('span'), { textContent: lang || 'код' }), action('📋 Копировать', b => copy(code, b)));
+  if (/^html?$/i.test(lang)) {
+    head.append(action('▶ Открыть', b => {
+      const old = box.querySelector('iframe');
+      if (old) { old.remove(); b.textContent = '▶ Открыть'; return; }
+      // страница из ответа работает в изолированной рамке и не видит данные приложения
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts');
+      frame.srcdoc = code;
+      box.append(frame); b.textContent = '✕ Закрыть';
+    }), action('⬇ Файл', () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([code], { type: 'text/html' }));
+      a.download = 'page.html'; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }));
+  }
+  box.append(head, pre);
+  return box;
+}
+
+function render(el, text) {
+  const parts = split(text);
+  el.replaceChildren(...parts.map(p => p.code !== undefined ? codeBox(p) : Object.assign(document.createElement('div'), { textContent: p.text })));
+  el.closest('.msg')?.classList.toggle('wide', parts.some(p => p.code !== undefined));
+  for (const pre of el.querySelectorAll('pre')) pre.scrollTop = 1e9;
+}
+
+// Код оборвался на середине?
+function unfinished(text) {
+  const last = split(text).filter(p => p.code !== undefined).at(-1);
+  return !!last && (last.open || (/<html/i.test(last.code) && !/<\/html>/i.test(last.code)));
+}
+
+// Приклеивает продолжение: убирает повторное открытие блока и повторённый кусок на стыке
+function stitch(old, more) {
+  const inside = split(old).at(-1)?.open;
+  if (inside) more = more.replace(/^[^\n`]{0,200}\n{0,2}```[\w+#.-]+[^\n]*\n/, '');
+  if (inside && /^\s*<!doctype/i.test(more)) return old.slice(0, old.search(/<!doctype|<html/i)) + more; // начал заново
+  for (let n = Math.min(400, old.length, more.length); n >= 12; n--) {
+    if (old.endsWith(more.slice(0, n))) return old + more.slice(n);
+  }
+  return old + more;
+}
+
+function offerContinue(el, request) {
+  document.querySelectorAll('.more').forEach(b => b.remove());
+  const b = action('⏩ Продолжить код', () => resume(el, request));
+  b.className = 'more main';
+  el.append(b);
+  $('chat').scrollTop = 1e9;
+}
+
+async function resume(el, request) {
+  const entry = history.at(-1);
+  if (busy || entry?.role !== 'assistant') return;
+  if (!llm) return status('Сначала нажмите «Загрузить».');
+  busy = true; abort = new AbortController(); buttons(); hush(); awake(true);
+  el.querySelector('.more')?.remove();
+  const out = el.querySelector('.answer'), old = entry.content;
+  let more = '', cut = false, failed = '', drawn = 0;
+  status('Дописываю код…');
+  try {
+    const stream = await llm.createChatCompletion({
+      messages: [
+        { role: 'system', content: system() + CODE_RULES },
+        { role: 'user', content: request.slice(0, 1500) },
+        { role: 'assistant', content: old.slice(-3500) },
+        { role: 'user', content: 'Ответ оборвался. Продолжи ровно с того символа, где остановился. Не начинай заново, не повторяй уже написанное, без вступления. ' +
+          'Последние символы были:\n' + old.slice(-120) },
+      ],
+      stream: true, max_tokens: CODE_TOKENS, temperature: 0.2, top_p: 0.9, top_k: 20,
+      chat_template_kwargs: { enable_thinking: false },
+      abortSignal: abort.signal,
+    });
+    for await (const chunk of stream) {
+      const choice = chunk.choices?.[0] || {};
+      if (choice.finish_reason === 'length') cut = true;
+      more += choice.delta?.content || '';
+      if (more.length > 250 && Date.now() - drawn > 250) { render(out, stitch(old, more)); drawn = Date.now(); $('chat').scrollTop = 1e9; }
+    }
+  } catch (e) {
+    if (!abort.signal.aborted) { console.error(e); failed = e?.message || String(e); }
+  }
+  if (more) entry.content = stitch(old, more);
+  render(out, entry.content);
+  save();
+  busy = false; buttons(); awake(false);
+  if (cut || abort.signal.aborted || failed || unfinished(entry.content)) offerContinue(el, request);
+  status(failed ? 'Ошибка: ' + failed : 'Готово');
+}
+
 // ---------- Ответ модели ----------
 // Последние сообщения, которые помещаются в память модели
 function recent() {
@@ -456,7 +586,8 @@ async function ask(question) {
 
   // Поиск идёт только для обычных вопросов, не для фото и файлов
   let found = '';
-  if (toggled('web') && typed && !file && question.length > 6 && !SMALLTALK.test(question)) {
+  const coding = CODE_ASK.test(question);
+  if (toggled('web') && typed && !file && !coding && question.length > 6 && !SMALLTALK.test(question)) {
     wait('Ищу в интернете…'); status('Ищу в интернете…');
     try {
       const { engine, items } = await search(searchQuery(question));
@@ -484,12 +615,13 @@ async function ask(question) {
   const thought = document.createElement('div');
   const thoughts = folding('Размышления', thought);
   const custom = $('custom').value.trim();
-  let answer = '', spoken = 0, pieces = 0, first = 0, failed = '';
+  let answer = '', spoken = 0, pieces = 0, first = 0, failed = '', cut = false, drawn = 0;
+  out.className = 'answer';
 
   // Одна попытка ответа. Возвращает true, если модель зациклилась в размышлениях
   async function attempt(think) {
     const budget = Number($('budget').value);
-    const messages = [{ role: 'system', content: system() + (custom ? '\nПожелания пользователя: ' + custom : '') }, ...recent()];
+    const messages = [{ role: 'system', content: system() + (coding ? CODE_RULES : '') + (custom ? '\nПожелания пользователя: ' + custom : '') }, ...recent()];
     if (found) {
       messages[messages.length - 1].content = `${question}\n\nРезультаты поиска в интернете:\n${found}\n\n` +
         'Ответь на вопрос, опираясь на эти результаты. Если ответа в них нет, так и скажи.';
@@ -501,17 +633,18 @@ async function ask(question) {
     try {
       const stream = await llm.createChatCompletion({
         messages, stream: true,
-        max_tokens: Math.max(Number($('length').value), file?.image ? 900 : 0) + (think ? budget + 100 : 0),
+        max_tokens: (coding ? CODE_TOKENS : Math.max(Number($('length').value), file?.image ? 900 : 0)) + (think ? budget + 100 : 0),
         // настройки против повторов из описания модели Qwen3.5
-        temperature: file?.image ? 0.3 : think ? 0.6 : Number($('temp').value),
+        temperature: coding ? 0.2 : file?.image ? 0.3 : think ? 0.6 : Number($('temp').value),
         top_p: think ? 0.95 : 0.8, top_k: 20,
-        presence_penalty: think ? 1.5 : file ? 1 : 1.2,
+        presence_penalty: coding ? 0 : think ? 1.5 : file ? 1 : 1.2, // в коде повторы нормальны
         thinking_budget_tokens: budget,
         chat_template_kwargs: { enable_thinking: think },
         abortSignal: local.signal,
       });
       for await (const chunk of stream) {
         const d = chunk.choices?.[0]?.delta || {};
+        if (chunk.choices?.[0]?.finish_reason === 'length') cut = true;
         if (d.content || d.reasoning_content) { pieces++; first ||= Date.now(); }
         reasoning += d.reasoning_content || '';
         raw += d.content || '';
@@ -523,10 +656,21 @@ async function ask(question) {
         answer = answer.trimStart();
         const t = (reasoning || inline.replace('<think>', '')).trim();
         if (t) { if (!thoughts.isConnected) out.before(thoughts); thought.textContent = t; }
-        if (answer) out.textContent = answer;
+        const isCode = coding || answer.includes('```');
+        if (answer) {
+          if (!isCode) out.textContent = answer;
+          else if (Date.now() - drawn > 250) { render(out, answer); drawn = Date.now(); }
+        }
         // если думает дольше положенного или повторяется, прерываем
         else if (think && (++thinkingPieces > budget + 150 || looped(t))) { stuck = true; local.abort(); break; }
-        if (looped(answer)) { answer = answer.slice(0, -140) + '…'; local.abort(); break; }
+        if (!isCode && looped(answer)) { answer = answer.slice(0, -140) + '…'; local.abort(); break; }
+        if (isCode) {
+          // код не озвучиваем; обрываем только явное хождение по кругу
+          const tail = answer.slice(-200);
+          if (answer.length > 1200 && answer.split(tail).length > 3) { local.abort(); break; }
+          $('chat').scrollTop = 1e9;
+          continue;
+        }
         const m = answer.slice(spoken).match(/^[\s\S]*[.!?…\n](?=\s)/);
         if (m) { say(m[0]); spoken += m[0].length; }
         $('chat').scrollTop = 1e9;
@@ -538,14 +682,17 @@ async function ask(question) {
   }
 
   if (!user.signal.aborted) {
-    const stuck = await attempt(thinking);
-    if ((stuck || (thinking && !answer)) && !user.signal.aborted && !failed) await attempt(false);
+    const think = thinking && !coding; // для кода всё место отдаём самому коду
+    const stuck = await attempt(think);
+    if ((stuck || (think && !answer)) && !user.signal.aborted && !failed) await attempt(false);
   }
-  if (!user.signal.aborted) say(answer.slice(spoken));
-  out.textContent = answer || '(нет ответа)';
+  const isCode = answer.includes('```') || /^\s*<(!doctype|html)/i.test(answer);
+  if (!user.signal.aborted && !isCode) say(answer.slice(spoken));
+  render(out, answer || '(нет ответа)');
   if (answer) history.push({ role: 'assistant', content: answer }); else history.pop();
   save();
   finish();
+  if (answer && ((isCode && (cut || user.signal.aborted || failed)) || unfinished(answer))) offerContinue(el, question);
   status(failed ? 'Ошибка: ' + failed : 'Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
   await queue;
 }
@@ -671,3 +818,12 @@ $('close').onclick = () => $('settings').close();
 $('settings').onclick = e => { if (e.target === $('settings')) $('settings').close(); };
 $('clear').onclick = () => { $('settings').close(); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
 window.speechSynthesis?.getVoices();
+
+// Прошлая переписка (код — тоже в отдельных окнах)
+history.forEach((m, i) => {
+  if (m.role !== 'assistant') return bubble(m.role, m.content.length > 600 ? m.content.slice(0, 200) + '…' : m.content);
+  const el = bubble('assistant'), out = Object.assign(document.createElement('div'), { className: 'answer' });
+  el.append(out);
+  render(out, m.content);
+  if (i === history.length - 1 && unfinished(m.content)) offerContinue(el, history[i - 1]?.content || '');
+});
