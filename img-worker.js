@@ -1,5 +1,10 @@
 // Переводит описание и рисует картинки на видеокарте телефона (SDXS-512)
-const ORT = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+// Режимы расчёта: на некоторых телефонах видеокарта считает с ошибками и вместо картинки выходит «каша»
+const MODES = [
+  { version: '1.31.1' },                 // самый быстрый
+  { version: '1.31.1', safe: true },     // без спорных ускорений, проявка на процессоре
+  { version: '1.28.1', safe: true },     // то же на предыдущей версии движка
+];
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
 const REPO = 'https://huggingface.co/FraserB-dev/sdxs-512-dreamshaper-onnx/resolve/main/';
 const say = status => self.postMessage({ status });
@@ -40,11 +45,38 @@ async function model(path, name) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-async function paint(prompt, count) {
-  if (!navigator.gpu || !await navigator.gpu.requestAdapter()) throw new Error('этот браузер не даёт доступ к видеокарте (нет WebGPU)');
+// Похоже ли это на «кашу»: пустой кадр или соседние точки почти не связаны между собой (часто полосами)
+function broken({ data }) {
+  const gray = Float32Array.from({ length: 512 * 512 }, (_, i) => (data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) / 3);
+  const mean = gray.reduce((a, v) => a + v, 0) / gray.length;
+  const spread = gray.reduce((a, v) => a + (v - mean) ** 2, 0) / gray.length;
+  if (spread < 4) return true;
+  let dx = 0, dy = 0;
+  for (let i = 0; i < gray.length; i++) {
+    if (i % 512) dx += (gray[i] - gray[i - 1]) ** 2;
+    if (i >= 512) dy += (gray[i] - gray[i - 512]) ** 2;
+  }
+  const h = 1 - dx / (511 * 512 * 2 * spread), v = 1 - dy / (511 * 512 * 2 * spread);
+  return Math.min(h, v) < 0.6 || (Math.min(h, v) < 0.86 && Math.abs(h - v) > 0.1);
+}
+
+async function paint(prompt, count, mode, last) {
+  const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('этот браузер не даёт доступ к видеокарте (нет WebGPU)');
+  const gpu = [adapter.info?.vendor, adapter.info?.architecture].filter(Boolean).join(' ');
+  const { version, safe } = MODES[mode];
+  if (safe && self.GPUAdapter) {
+    // не просим у видеокарты «подгруппы»: на части мобильных чипов они считают неверно
+    const request = GPUAdapter.prototype.requestDevice;
+    GPUAdapter.prototype.requestDevice = function (options = {}) {
+      const requiredFeatures = [...(options.requiredFeatures || [])].filter(f => !f.includes('subgroup'));
+      return request.call(this, { ...options, requiredFeatures });
+    };
+  }
   say('Готовлю генератор…');
-  const ort = await import(ORT + 'ort.webgpu.min.mjs');
-  ort.env.wasm.wasmPaths = ORT;
+  const dist = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${version}/dist/`;
+  const ort = await import(dist + 'ort.webgpu.min.mjs');
+  ort.env.wasm.wasmPaths = dist;
   ort.env.wasm.numThreads = 1;
   const { AutoTokenizer } = await import(TF);
   const tokenizer = await AutoTokenizer.from_pretrained('Xenova/clip-vit-large-patch14');
@@ -53,10 +85,11 @@ async function paint(prompt, count) {
   while (ids.length < 77) ids.push(49407);
 
   // Модели загружаются по очереди, чтобы хватило памяти
-  async function open(path, name) {
+  async function open(path, name, cpu) {
     const bytes = await model(path, name);
     say(`Рисую: ${name}…`);
-    return ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'] });
+    const device = safe ? { name: 'webgpu', preferredLayout: 'NCHW' } : 'webgpu';
+    return ort.InferenceSession.create(bytes, { executionProviders: [cpu ? 'wasm' : device], graphOptimizationLevel: safe ? 'basic' : 'all' });
   }
   const run = async (session, feeds, output) => (await session.run(feeds))[output].getData();
 
@@ -80,7 +113,8 @@ async function paint(prompt, count) {
   await session.release();
 
   const images = [];
-  session = await open('vae_decoder/model.onnx', 'проявка');
+  session = await open('vae_decoder/model.onnx', 'проявка', safe);
+  let bad = false;
   for (const latent of latents) {
     const rgb = await run(session, { latent_sample: new ort.Tensor('float32', latent, shape) }, 'sample');
     const img = new ImageData(512, 512), n = 512 * 512;
@@ -88,18 +122,20 @@ async function paint(prompt, count) {
       for (let c = 0; c < 3; c++) img.data[i * 4 + c] = (rgb[c * n + i] / 2 + 0.5) * 255;
       img.data[i * 4 + 3] = 255;
     }
+    bad = broken(img);
+    if (bad && !last) break; // дальше нет смысла, пробуем другой режим
     const canvas = new OffscreenCanvas(512, 512);
     canvas.getContext('2d').putImageData(img, 0, 0);
     images.push(await canvas.convertToBlob({ type: 'image/png' }));
   }
   await session.release();
-  return images;
+  return { images, bad, gpu };
 }
 
 self.onmessage = async ({ data }) => {
   try {
     if (data.translate) self.postMessage({ english: await translate(data.translate) });
-    else self.postMessage({ images: await paint(data.prompt, data.count) });
+    else self.postMessage(await paint(data.prompt, data.count, data.mode, data.last));
   } catch (e) {
     self.postMessage({ error: e?.message || String(e) });
   }

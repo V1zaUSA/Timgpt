@@ -290,10 +290,33 @@ async function draw(request) {
     // Освобождаем память: вместе две большие модели на телефон не помещаются
     if (llm) { reload = true; await llm.exit(); llm = null; loaded = null; }
     const prompt = english.replace(/[.\s]+$/, '') + STYLES[$('style').value];
-    const { images } = await order({ prompt, count: Number($('count').value) });
+    // Начинаем с режима, который в прошлый раз сработал; если вышла «каша» — пробуем остальные
+    let start = 0, result, failure, mode;
+    try { start = Number(localStorage.getItem('imgmode')) % 3 || 0; } catch {}
+    for (let k = 0; k < 3; k++) {
+      mode = (start + k) % 3;
+      if (k) {
+        painter.terminate();
+        painter = new Worker('img-worker.js', { type: 'module' });
+        status('Видеокарта ошиблась, пробую другой режим…');
+      }
+      try {
+        result = await order({ prompt, count: Number($('count').value), mode, last: k === 2 });
+        if (!result.bad) break;
+      } catch (e) {
+        if (abort.signal.aborted) throw e;
+        console.error(e);
+        failure = e;
+        result = null;
+      }
+    }
+    if (!result?.images.length) throw failure || new Error('картинка не получилась');
+    const { images, bad, gpu } = result;
+    if (!bad) try { localStorage.setItem('imgmode', mode); } catch {}
     el.replaceChildren();
     const note = document.createElement('small');
-    note.textContent = 'Понял так: ' + english;
+    note.textContent = `Понял так: ${english} · режим ${mode + 1}${gpu ? ' · ' + gpu : ''}`
+      + (bad ? ' · Похоже, картинка испорчена во всех режимах. Пришлите скриншот этого сообщения.' : '');
     el.append(note);
     for (const image of images) {
       const src = URL.createObjectURL(image);
@@ -305,7 +328,14 @@ async function draw(request) {
     const again = document.createElement('button');
     again.textContent = '🔁 Ещё варианты';
     again.onclick = () => draw(request);
-    el.append(document.createElement('br'), again);
+    const other = document.createElement('button');
+    other.textContent = '🛠 Вышла каша';
+    other.onclick = () => {
+      if (busy) return;
+      try { localStorage.setItem('imgmode', (mode + 1) % 3); } catch {}
+      draw(request);
+    };
+    el.append(document.createElement('br'), again, other);
     status('Картинка готова');
   } catch (e) {
     console.error(e);
