@@ -330,7 +330,22 @@ async function awake(on) {
 async function search(query) {
   const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(12000)]);
   const key = $('serper').value.trim();
-  if (key) {
+  const tavily = !key || key.startsWith('tvly-');
+  if (tavily) {
+    try {
+      const res = await fetch('https://api.tavily.com/search', {
+        method: 'POST', signal,
+        headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : { 'X-Tavily-Access-Mode': 'keyless' }) },
+        body: JSON.stringify({ query, max_results: 5 }),
+      });
+      if (!res.ok) throw new Error(res.status === 401 || res.status === 403 ? 'ключ Tavily не подошёл' : 'поиск ответил ошибкой ' + res.status);
+      const data = await res.json();
+      return { engine: 'Tavily', items: (data.results || []).map(r => ({ title: r.title, text: (r.content || '').slice(0, 500), link: r.url })) };
+    } catch (e) {
+      if (key || abort.signal.aborted) throw e; // без ключа запасной вариант — Википедия
+      console.error(e);
+    }
+  } else {
     const res = await fetch('https://google.serper.dev/search', {
       method: 'POST', signal,
       headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },

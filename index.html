@@ -70,7 +70,7 @@ dialog textarea{width:100%;border-radius:18px;margin-top:6px}
 <div class="blob" style="--c:#b84dff;top:20vh;right:-45vmax;animation-delay:-6s"></div>
 <div class="blob" style="--c:#12b5a5;bottom:-35vmax;left:-20vmax;animation-delay:-11s"></div>
 <header class="glass">
-  <h1>Мини ИИ <small>v4</small></h1>
+  <h1>Мини ИИ <small>v5</small></h1>
   <div id="status">Выберите модель внизу и нажмите «Загрузить».</div>
 </header>
 <main id="chat" aria-live="polite"></main>
@@ -108,9 +108,9 @@ dialog textarea{width:100%;border-radius:18px;margin-top:6px}
   <label>Сколько думать
     <select id="budget"><option value="200" selected>Быстро</option><option value="500">Обычно</option><option value="1200">Долго</option></select>
   </label>
-  <div>Ключ Serper для поиска в Google
+  <div>Ключ поиска (Tavily или Serper)
     <input id="serper" type="password" autocomplete="off" placeholder="вставьте ключ">
-    <small><a href="https://serper.dev" target="_blank" rel="noopener">Получить бесплатный ключ</a>. Без ключа поиск идёт только по Википедии. При 🌐 ваш вопрос уходит в интернет.</small>
+    <small>Ключ: <a href="https://app.tavily.com" target="_blank" rel="noopener">Tavily</a> или <a href="https://serper.dev" target="_blank" rel="noopener">Serper (Google)</a>. Без ключа пробуем Tavily, затем Википедию. При 🌐 ваш вопрос уходит в интернет.</small>
   </div>
   <label>Длина ответа
     <select id="length"><option value="250">Короткие</option><option value="500" selected>Обычные</option><option value="900">Подробные</option></select>
