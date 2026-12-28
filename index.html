@@ -7,56 +7,99 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#101418">
+<meta name="theme-color" content="#0b1020">
 <style>
-:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--fg:#14181d;--mut:#687381;--acc:#0f766e;--line:#dde1e6}
-@media(prefers-color-scheme:dark){:root{--bg:#101418;--card:#1a2027;--fg:#e8ecf0;--mut:#93a0ad;--acc:#14b8a6;--line:#2b333d}}
+:root{color-scheme:dark;--fg:#f2f5ff;--mut:#b4bcd6;--glass:rgba(255,255,255,.09);--edge:rgba(255,255,255,.22)}
 *{box-sizing:border-box}
-body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
-header,footer{padding:8px 10px;background:var(--card);border-color:var(--line);border-style:solid;border-width:0}
-header{border-bottom-width:1px;padding-top:max(8px,env(safe-area-inset-top))}
-footer{border-top-width:1px;padding-bottom:max(8px,env(safe-area-inset-bottom))}
-.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-select,button,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
-button.main{background:var(--acc);border-color:var(--acc);color:#fff}
-button.on{outline:2px solid var(--acc)}
-button:disabled{opacity:.45}
-#status{font-size:13px;color:var(--mut);margin-top:6px}
-#chat{flex:1;overflow:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
-.msg{max-width:88%;padding:9px 12px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
-.user{align-self:flex-end;background:var(--acc);color:#fff}
-.assistant{align-self:flex-start;background:var(--card);border:1px solid var(--line)}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#0b1020;color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+.blob{position:fixed;width:75vmax;height:75vmax;border-radius:50%;z-index:-1;pointer-events:none;opacity:.55;background:radial-gradient(circle,var(--c),transparent 65%);animation:drift 18s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate(18vw,12vh) scale(1.15)}}
+.glass,.msg,#chip{background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.05));border:1px solid var(--edge);box-shadow:inset 0 1px 1px rgba(255,255,255,.35),0 8px 28px rgba(0,0,0,.25)}
+.glass{-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+button,select,textarea{font:inherit;color:inherit;background:var(--glass);border:1px solid var(--edge);border-radius:999px;padding:9px 14px}
+button{box-shadow:inset 0 1px 1px rgba(255,255,255,.3);transition:transform .15s,background .2s}
+button:active{transform:scale(.93)}
+button:disabled{opacity:.4}
+button.main,button.on{background:linear-gradient(135deg,rgba(110,150,255,.85),rgba(170,90,255,.75))}
+option{background:#1b2340}
+header{margin:max(8px,env(safe-area-inset-top)) 10px 0;padding:9px 16px;border-radius:24px}
+h1{margin:0;font-size:17px}
+#status{font-size:13px;color:var(--mut)}
+#chat{flex:1;min-height:0;overflow:auto;padding:14px 12px;display:flex;flex-direction:column;gap:10px}
+#chat:empty::after{content:"Чем помочь?";margin:auto;font-size:24px;color:var(--mut)}
+.msg{flex:none;max-width:88%;padding:10px 14px;border-radius:22px;white-space:pre-wrap;overflow-wrap:anywhere;animation:pop .3s ease-out}
+.user{align-self:flex-end;border-bottom-right-radius:8px;background:linear-gradient(135deg,rgba(100,140,255,.6),rgba(165,85,255,.5))}
+.assistant{align-self:flex-start;border-bottom-left-radius:8px}
+@keyframes pop{from{opacity:0;transform:translateY(10px) scale(.96)}}
 details{font-size:13px;color:var(--mut);margin-bottom:4px}
-#chip{font-size:13px;margin-bottom:6px;justify-content:space-between}
+.wait{display:flex;align-items:center;gap:10px;color:var(--mut)}
+.orb{width:26px;height:26px;border-radius:50%;background:conic-gradient(#6ee7ff,#8b7bff,#ff7ac8,#6ee7ff);filter:blur(1px);box-shadow:0 0 16px #8b7bff;animation:spin 1.4s linear infinite,pulse 1.4s ease-in-out infinite}
+@keyframes spin{to{rotate:360deg}}
+@keyframes pulse{50%{scale:.7}}
+.wait span{background:linear-gradient(90deg,#8e97b8 30%,#fff 50%,#8e97b8 70%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 1.6s linear infinite}
+@keyframes shine{to{background-position:-200% 0}}
+footer{margin:0 8px max(8px,env(safe-area-inset-bottom));padding:8px;border-radius:30px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;gap:6px;align-items:center}
+.icon{flex:none;width:44px;height:44px;padding:0}
+#model{flex:1;min-width:0;font-size:14px;padding:9px 6px}
+#load,#think{flex:none;font-size:13px;padding:9px 10px}
+#bar{height:4px;border-radius:4px;background:linear-gradient(90deg,#6ee7ff,#b07bff);width:0;transition:width .3s}
+#bar[style*="width: 0"],#bar:not([style]){display:none}
+#text{flex:1;min-width:0;resize:none;height:44px}
+#chip{font-size:13px;justify-content:space-between;border-radius:999px;padding:2px 2px 2px 14px;overflow-wrap:anywhere}
 #chip[hidden]{display:none}
-#text{flex:1;min-width:0;resize:none}
+dialog{width:100%;max-width:520px;max-height:85dvh;margin:auto auto 0;padding:18px;border-radius:32px 32px 0 0;color:var(--fg);background:rgba(30,38,70,.72)}
+dialog[open]{display:flex;flex-direction:column;gap:14px;animation:up .3s ease-out}
+dialog::backdrop{background:rgba(0,0,0,.4)}
+@keyframes up{from{transform:translateY(100%)}}
+dialog label{display:flex;justify-content:space-between;align-items:center;gap:10px}
+dialog select{max-width:60%}
+dialog textarea{width:100%;border-radius:18px;margin-top:6px}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<header>
+<div class="blob" style="--c:#4f6bff;top:-30vmax;left:-25vmax"></div>
+<div class="blob" style="--c:#b84dff;top:20vh;right:-45vmax;animation-delay:-6s"></div>
+<div class="blob" style="--c:#12b5a5;bottom:-35vmax;left:-20vmax;animation-delay:-11s"></div>
+<header class="glass">
+  <h1>Мини ИИ</h1>
+  <div id="status">Выберите модель внизу и нажмите «Загрузить».</div>
+</header>
+<main id="chat" aria-live="polite"></main>
+<footer class="glass">
+  <div id="bar"></div>
   <div class="row">
-    <select id="model">
-      <option value="0.8B">Быстрая (~0,5 ГБ)</option>
-      <option value="2B">Умная (~1,3 ГБ)</option>
+    <select id="model" aria-label="Модель">
+      <option value="0.8B">⚡ Быстрая</option>
+      <option value="2B">🧠 Умная</option>
     </select>
     <button id="load" class="main">Загрузить</button>
     <button id="think" aria-pressed="false">Думать</button>
-    <button id="speak" aria-pressed="true" class="on">Озвучка</button>
-    <button id="clear">Очистить</button>
+    <button id="gear" class="icon" aria-label="Настройки">⚙️</button>
   </div>
-  <div id="status">Выберите модель и нажмите «Загрузить». Первый раз нужен Wi-Fi.</div>
-</header>
-<main id="chat" aria-live="polite"></main>
-<footer>
-  <div id="chip" class="row" hidden><span></span><button id="unattach" aria-label="Убрать вложение">✕</button></div>
-  <div class="row" style="flex-wrap:nowrap">
-    <button id="attach" aria-label="Добавить фото или файл">📎</button>
+  <div id="chip" class="row" hidden><span></span><button id="unattach" class="icon" aria-label="Убрать вложение">✕</button></div>
+  <div class="row">
+    <button id="attach" class="icon" aria-label="Добавить фото или файл">📎</button>
     <input id="file" type="file" hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.js,.py,.html,.css,.xml,.log">
-    <button id="mic" disabled aria-label="Голосовой разговор">🎤</button>
     <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
-    <button id="send" class="main" disabled>➤</button>
+    <button id="mic" class="icon" disabled aria-label="Голосовой разговор">🎤</button>
+    <button id="send" class="icon main" disabled aria-label="Отправить">➤</button>
   </div>
 </footer>
+<dialog id="settings" class="glass">
+  <h1>Настройки</h1>
+  <label>Озвучивать ответы <button id="speak" aria-pressed="true" class="on">Озвучка</button></label>
+  <label>Длина ответа
+    <select id="length"><option value="250">Короткие</option><option value="500" selected>Обычные</option><option value="900">Подробные</option></select>
+  </label>
+  <label>Стиль
+    <select id="temp"><option value="0.3">Точный</option><option value="0.7" selected>Обычный</option><option value="1">Творческий</option></select>
+  </label>
+  <div>Как отвечать (свои пожелания)<textarea id="custom" rows="3" maxlength="500" placeholder="Например: отвечай дружелюбно и на «ты»"></textarea></div>
+  <button id="clear">Очистить чат</button>
+  <button id="close" class="main">Готово</button>
+</dialog>
 <script type="module" src="app.js"></script>
 </body>
 </html>

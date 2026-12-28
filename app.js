@@ -5,11 +5,15 @@ const MODELS = {
 };
 const SYSTEM = 'Ты полезный помощник. Отвечай на языке пользователя, понятно и коротко. Если не знаешь, так и скажи.';
 const $ = id => document.getElementById(id);
-const status = t => { $('status').textContent = t; };
+const status = t => {
+  $('status').textContent = t;
+  const p = t.match(/(\d+)%/); // полоса загрузки
+  $('bar').style.width = p ? p[1] + '%' : '0';
+};
 
 let llm = null, stt = null, abort = null, busy = false, thinking = false, speaking = true;
 let voiceMode = false, stopRec = null;
-let attachment = null, lastImage = null, vision = false;
+let loaded = null, attachment = null, lastImage = null, vision = false;
 let history = [];
 try { history = JSON.parse(localStorage.getItem('history')) || []; } catch {}
 
@@ -39,6 +43,8 @@ function buttons() {
   $('mic').disabled = !llm;
   $('mic').classList.toggle('on', voiceMode);
   $('load').disabled = $('model').disabled = busy;
+  const ready = llm && $('model').value === loaded;
+  $('load').textContent = ready ? '✓ Готова' : 'Загрузить';
 }
 
 async function load() {
@@ -72,6 +78,7 @@ async function load() {
       vision = false;
     }
     llm = model;
+    loaded = $('model').value;
     status('Готово. Всё считается на этом телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)') + (vision ? '' : ' Фото не поддерживаются: не загрузилась часть модели для зрения.'));
   } catch (e) {
     console.error(e);
@@ -200,16 +207,20 @@ async function ask(question) {
   const thought = document.createElement('details');
   thought.innerHTML = '<summary>Размышления</summary><div></div>';
   const out = document.createElement('div');
-  out.textContent = '…';
+  const wait = document.createElement('div');
+  wait.className = 'wait';
+  wait.innerHTML = '<i class="orb"></i><span></span>';
+  wait.lastChild.textContent = thinking ? 'Думает…' : 'Печатает…';
+  out.append(wait);
   el.append(out);
   let raw = '', reasoning = '', answer = '', spoken = 0, pieces = 0, first = 0;
   status(thinking ? 'Думаю…' : 'Отвечаю…');
   try {
     const stream = await llm.createChatCompletion({
-      messages: [{ role: 'system', content: SYSTEM }, ...recent()],
+      messages: [{ role: 'system', content: SYSTEM + ($('custom').value.trim() ? '\nПожелания пользователя: ' + $('custom').value.trim() : '') }, ...recent()],
       stream: true,
-      max_tokens: thinking ? 1500 : 500,
-      temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.1,
+      max_tokens: Number($('length').value) + (thinking ? 1000 : 0),
+      temperature: Number($('temp').value), top_p: 0.8, top_k: 20, presence_penalty: 1.1,
       chat_template_kwargs: { enable_thinking: thinking },
       abortSignal: abort.signal,
     });
@@ -227,7 +238,7 @@ async function ask(question) {
       answer = answer.trimStart();
       const t = (reasoning || inline.replace('<think>', '')).trim();
       if (t) { if (!thought.isConnected) el.prepend(thought); thought.lastChild.textContent = t; }
-      out.textContent = answer || '…';
+      if (answer) out.textContent = answer;
       const m = answer.slice(spoken).match(/^[\s\S]*[.!?…\n](?=\s)/);
       if (m) { say(m[0]); spoken += m[0].length; }
       $('chat').scrollTop = 1e9;
@@ -337,7 +348,27 @@ for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking
     const on = $(id).classList.toggle('on');
     $(id).setAttribute('aria-pressed', on);
     set(on);
+    keep();
   };
 }
-$('clear').onclick = () => { stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
+
+// ---------- Настройки ----------
+const toggled = id => $(id).classList.contains('on');
+function keep() {
+  try {
+    localStorage.setItem('settings', JSON.stringify({ model: $('model').value, length: $('length').value,
+      temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak') }));
+  } catch {}
+}
+try {
+  const saved = JSON.parse(localStorage.getItem('settings')) || {};
+  for (const id of ['model', 'length', 'temp', 'custom']) if (saved[id] !== undefined) $(id).value = saved[id];
+  for (const id of ['think', 'speak']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
+} catch {}
+for (const id of ['length', 'temp', 'custom']) $(id).onchange = keep;
+$('model').onchange = () => { keep(); buttons(); };
+$('gear').onclick = () => $('settings').showModal();
+$('close').onclick = () => $('settings').close();
+$('settings').onclick = e => { if (e.target === $('settings')) $('settings').close(); };
+$('clear').onclick = () => { $('settings').close(); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
 window.speechSynthesis?.getVoices();
