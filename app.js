@@ -68,7 +68,7 @@ async function load() {
   try {
     status('Загружаю движок…');
     const { Wllama } = await import(WLLAMA + '/index.js');
-    if (llm) { await llm.exit(); llm = null; }
+    if (llm) { await llm.exit().catch(e => console.error(e)); llm = null; }
     navigator.storage?.persist?.();
     const create = () => new Wllama({ default: WLLAMA + '/wasm/wllama.wasm' }, { allowOffline: true });
     const cores = navigator.hardwareConcurrency || 4;
@@ -98,7 +98,7 @@ async function load() {
         if (!see) throw e;
       }
     }
-    llm = model;
+    llm = model; sleeping = false;
     loaded = $('model').value;
     status('Готово (' + (layers ? 'видеокарта' : 'процессор') + '). Всё считается на телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)') + (vision ? '' : ' Фото не поддерживаются: не загрузилась часть модели для зрения.'));
   } catch (e) {
@@ -243,7 +243,21 @@ async function readPhoto(blob) {
 
 // ---------- Рисование картинок ----------
 const BANNED = /nude|naked|nsfw|porn|sex|erotic|topless|undress|genital|breast|гол(ый|ая|ые|ую|ой)|обнаж|порно|секс|эрот/i;
-let painter = null;
+let painter = null, sleeping = false; // sleeping: чат выгружен на время рисования
+
+// Выгружает модель чата; если она уже упала — просто забываем о ней
+async function unload() {
+  if (!llm) return;
+  const old = llm;
+  llm = null; loaded = null; sleeping = true;
+  await old.exit().catch(e => console.error(e));
+}
+// «бмв м5 ф90» переводчик не понимает — названия машин пишем латиницей сразу
+const NAMES = { бмв: 'BMW', мерседес: 'Mercedes', ауди: 'Audi', тойота: 'Toyota', порше: 'Porsche', ламборгини: 'Lamborghini', феррари: 'Ferrari' };
+const latinNames = text => text
+  .replace(/(?<![а-яё])(бмв|мерседес|ауди|тойота|порше|ламборгини|феррари)(?![а-яё])/gi, w => NAMES[w.toLowerCase()])
+  .replace(/(?<![а-яё])([мфе])\s?(\d{1,3})(?!\d)/gi, (_, l, n) => ({ м: 'M', ф: 'F', е: 'E' })[l.toLowerCase()] + n)
+  .replace(/([ME]\d+)(F\d{2})/g, '$1 $2');
 const STYLES = {
   photo: ', RAW photo, photorealistic, 35mm, sharp focus, natural light, detailed face, detailed skin texture',
   art: ', digital painting, vivid colors, highly detailed',
@@ -288,21 +302,26 @@ async function draw(request) {
   bubble('user', '🎨 ' + request);
   const el = bubble('assistant');
   el.innerHTML = '<div class="wait"><i class="orb"></i><span>Рисую…</span></div>';
-  let reload = false;
   try {
-    painter = new Worker('img-worker.js', { type: 'module' });
     const subject = request.replace(COMMAND, '').trim() || request;
-    let english = subject;
-    if (/[а-яё]/i.test(subject)) {
-      try { english = (await order({ translate: subject })).english; }
+    let english = latinNames(subject);
+    await unload(); // сначала освобождаем память: чат и рисование вместе на телефон не помещаются
+    painter = new Worker('img-worker.js', { type: 'module' });
+    if (/[а-яё]/i.test(english)) {
+      try { english = (await order({ translate: english })).english; }
       catch (e) {
-        if (!llm || abort.signal.aborted) throw e;
+        if (abort.signal.aborted) throw e;
+        console.error(e);
+        // запасной переводчик — модель чата
+        painter.terminate();
+        await load(); busy = true; buttons();
+        if (!llm) throw e;
         english = await llmTranslate(subject);
+        await unload();
+        painter = new Worker('img-worker.js', { type: 'module' });
       }
     }
     if (BANNED.test(english)) throw new Error('такие картинки приложение не рисует');
-    // Освобождаем память: вместе две большие модели на телефон не помещаются
-    if (llm) { reload = true; await llm.exit(); llm = null; loaded = null; }
     const prompt = english.replace(/[.\s]+$/, '') + STYLES[$('style').value];
     // Начинаем с режима, который в прошлый раз сработал; если вышла «каша» — пробуем остальные
     let start = 0, result, failure, mode;
@@ -362,7 +381,7 @@ async function draw(request) {
   }
   painter?.terminate(); painter = null;
   busy = false; buttons(); awake(false);
-  if (reload) await load(); // возвращаем модель для разговора
+  if (!drawing && sleeping) await load(); // иначе чат вернётся при выходе из рисования
 }
 
 // ---------- Экран не гаснет, пока идёт работа (иначе генерация обрывается) ----------
@@ -711,6 +730,8 @@ async function ask(question) {
   save();
   finish();
   if (answer && ((isCode && (cut || user.signal.aborted || failed)) || unfinished(answer))) offerContinue(el, question);
+  // движок чата упал (обычно не хватило памяти) — перезапускаем
+  if (/crash/i.test(failed)) { await unload(); await load(); failed = 'не хватило памяти, модель перезапущена. Повторите вопрос'; }
   status(failed ? 'Ошибка: ' + failed : 'Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
   await queue;
 }
@@ -873,7 +894,7 @@ for (const b of document.querySelectorAll('#start button')) {
   };
 }
 for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking = v; if (!v) hush(); }], ['gpu', () => { loaded = null; buttons(); }],
-  ['draw', v => { drawing = v; $('paint').hidden = !v; $('text').placeholder = v ? 'Что нарисовать?' : 'Спросить Мини ИИ'; buttons(); }],
+  ['draw', v => { drawing = v; $('paint').hidden = !v; $('text').placeholder = v ? 'Что нарисовать?' : 'Спросить Мини ИИ'; buttons(); if (!v && sleeping && !busy) load(); }],
   ['web', v => status(v ? 'Поиск в интернете включён' : 'Поиск выключен: всё остаётся на телефоне')]]) {
   $(id).onclick = () => {
     const on = $(id).classList.toggle('on');
