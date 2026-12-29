@@ -11,9 +11,7 @@
 <style>
 :root{color-scheme:dark;--fg:#f2f5ff;--mut:#b4bcd6;--glass:rgba(255,255,255,.09);--edge:rgba(255,255,255,.22)}
 *{box-sizing:border-box}
-body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#0b1020;color:var(--fg);font:16px/1.45 system-ui,sans-serif}
-.blob{position:fixed;width:75vmax;height:75vmax;border-radius:50%;z-index:-1;pointer-events:none;opacity:.55;background:radial-gradient(circle,var(--c),transparent 65%);animation:drift 18s ease-in-out infinite alternate}
-@keyframes drift{to{transform:translate(18vw,12vh) scale(1.15)}}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:#000;color:var(--fg);font:16px/1.45 system-ui,sans-serif}
 .glass,.msg,#chip{background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.05));border:1px solid var(--edge);box-shadow:inset 0 1px 1px rgba(255,255,255,.35),0 8px 28px rgba(0,0,0,.25)}
 .glass{-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
 button,select,textarea,input{font:inherit;color:inherit;background:var(--glass);border:1px solid var(--edge);border-radius:999px;padding:9px 14px}
@@ -22,11 +20,9 @@ button:active{transform:scale(.93)}
 button:disabled{opacity:.4}
 button.main,button.on{background:linear-gradient(135deg,rgba(110,150,255,.85),rgba(170,90,255,.75))}
 option{background:#1b2340}
-header{margin:max(8px,env(safe-area-inset-top)) 10px 0;padding:9px 16px;border-radius:24px}
 h1{margin:0;font-size:17px}
 #status{font-size:13px;color:var(--mut)}
 #chat{flex:1;min-height:0;overflow:auto;padding:14px 12px;display:flex;flex-direction:column;gap:10px}
-#chat:empty::after{content:"Чем помочь?";margin:auto;font-size:24px;color:var(--mut)}
 .msg{flex:none;max-width:88%;padding:10px 14px;border-radius:22px;white-space:pre-wrap;overflow-wrap:anywhere;animation:pop .3s ease-out}
 .user{align-self:flex-end;border-bottom-right-radius:8px;background:linear-gradient(135deg,rgba(100,140,255,.6),rgba(165,85,255,.5))}
 .assistant{align-self:flex-start;border-bottom-left-radius:8px}
@@ -48,7 +44,6 @@ details{font-size:13px;color:var(--mut);margin-bottom:4px}
 @keyframes pulse{50%{scale:.7}}
 .wait span{background:linear-gradient(90deg,#8e97b8 30%,#fff 50%,#8e97b8 70%) 0 0/200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 1.6s linear infinite}
 @keyframes shine{to{background-position:-200% 0}}
-footer{margin:0 8px max(8px,env(safe-area-inset-bottom));padding:8px;border-radius:30px;display:flex;flex-direction:column;gap:8px}
 .row{display:flex;gap:5px;align-items:center}
 .icon{flex:none;width:42px;height:42px;padding:0}
 #model{flex:1;min-width:0;font-size:14px;padding:9px 6px}
@@ -71,51 +66,84 @@ dialog input{width:100%;margin:6px 0}
 #paint select{flex:1;min-width:0;font-size:14px}
 dialog textarea{width:100%;border-radius:18px;margin-top:6px}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:max(10px,env(safe-area-inset-top)) 16px 4px}
+.round{flex:none;width:50px;height:50px;padding:0;display:grid;place-items:center;background:#1c1c1e}
+#load{flex:0 1 auto;min-width:0;height:50px;padding:0 22px;background:#1c1c1e;color:#4aa8ff;font-weight:600}
+#load:disabled{opacity:.7}
+h1{font-size:12px;font-weight:400;color:var(--mut);text-align:center}
+#status{text-align:center;padding:0 16px}
+#bar{margin:4px 16px 0}
+#chat:empty{display:none}
+#chat:not(:empty)+#start{display:none}
+#start{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;padding:8px 14px}
+#start button{flex:none;display:flex;align-items:center;gap:22px;text-align:left;background:none;border:0;box-shadow:none;padding:13px 16px;font-size:18px;color:#ddd}
+#start button:first-child{margin-top:auto}
+footer{padding:6px 14px max(10px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+.composer{display:flex;align-items:center;gap:2px;padding:7px;border-radius:32px;background:#1c1c1e;border:1px solid #38383a}
+.composer button{flex:none;width:42px;height:42px;padding:0;display:grid;place-items:center;background:none;border:0;box-shadow:none}
+.composer #text{flex:1;min-width:0;border:0;background:none;outline:0;height:42px;padding:9px 4px}
+.composer #send{background:#2b7fff;color:#fff}
+.composer #mic.on{background:#c0392b}
+#send svg{stroke-width:2.2}
+#drawer[open]{margin:0 auto 0 0;width:min(84vw,340px);height:100dvh;max-height:100dvh;border-radius:0 28px 28px 0;background:#111113;border-width:0 1px 0 0;animation:side .25s ease-out}
+@keyframes side{from{transform:translateX(-100%)}}
+#drawer select{width:100%;max-width:100%;margin-top:6px}
+#drawer button{display:flex;align-items:center;gap:12px;text-align:left;border-radius:16px;padding:12px 14px}
+#drawer button.on::after{content:"✓";margin-left:auto}
+#paint button{flex:none}
 </style>
 </head>
 <body>
-<div class="blob" style="--c:#4f6bff;top:-30vmax;left:-25vmax"></div>
-<div class="blob" style="--c:#b84dff;top:20vh;right:-45vmax;animation-delay:-6s"></div>
-<div class="blob" style="--c:#12b5a5;bottom:-35vmax;left:-20vmax;animation-delay:-11s"></div>
-<header class="glass">
-  <h1>Мини ИИ <small>v7</small></h1>
-  <div id="status">Выберите модель внизу и нажмите «Загрузить».</div>
+<header>
+  <button id="menu" class="round" aria-label="Меню"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h16M4 15h11"/></svg></button>
+  <button id="load">✦ Загрузить</button>
+  <button id="gear" class="round" aria-label="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/><circle cx="12" cy="12" r="7"/></svg></button>
 </header>
+<h1>Мини ИИ v8</h1>
+<div id="status">Нажмите «Загрузить» вверху.</div>
+<div id="bar"></div>
 <main id="chat" aria-live="polite"></main>
-<footer class="glass">
-  <div id="bar"></div>
-  <div class="row">
-    <select id="model" aria-label="Модель">
-      <option value="0.8B">⚡ Быстрая</option>
-      <option value="2B">🧠 Умная</option>
-      <option value="4B">💎 Максимум</option>
-    </select>
-    <button id="load" class="main">Загрузить</button>
-    <button id="think" aria-pressed="false">Думать</button>
-    <button id="web" class="icon on" aria-pressed="true" aria-label="Поиск в интернете">🌐</button>
-    <button id="gear" class="icon" aria-label="Настройки">⚙️</button>
-  </div>
+<nav id="start">
+  <button data-go="learn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 9 9-5 9 5-9 5zM7 12v5c3 2.5 7 2.5 10 0v-5"/></svg>Узнать что-то новое</button>
+  <button data-go="image"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="15.5" cy="9.5" r="1.5"/><path d="m4 18 6-6 8 8"/></svg>Создать изображение</button>
+  <button data-go="write"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z"/></svg>Напиши или отредактируй</button>
+  <button data-go="web"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.500 3 3.500 15 0 18M12 3c-3.500 3-3.500 15 0 18"/></svg>Искать в интернете</button>
+</nav>
+<footer>
   <div id="paint" class="row" hidden>
     <select id="style" aria-label="Стиль картинки"><option value="photo">📷 Фото</option><option value="art">🖌 Арт</option><option value="anime">🌸 Аниме</option><option value="3d">🧊 3D</option><option value="none">Без стиля</option></select>
     <select id="count" aria-label="Сколько вариантов"><option value="1">1 вариант</option><option value="2" selected>2 варианта</option><option value="4">4 варианта</option></select>
+    <button id="nodraw" class="icon" aria-label="Выйти из рисования">✕</button>
   </div>
   <div id="chip" class="row" hidden><span></span><button id="unattach" class="icon" aria-label="Убрать вложение">✕</button></div>
-  <div class="row">
-    <button id="attach" class="icon" aria-label="Добавить фото или файл">📎</button>
-    <button id="draw" class="icon" aria-pressed="false" aria-label="Нарисовать картинку">🎨</button>
+  <div class="composer">
+    <button id="attach" aria-label="Добавить фото или файл"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     <input id="file" type="file" hidden accept="image/*,.pdf,.docx,.txt,.md,.csv,.json,.js,.py,.html,.css,.xml,.log">
-    <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
-    <button id="mic" class="icon" disabled aria-label="Голосовой разговор">🎤</button>
-    <button id="send" class="icon main" disabled aria-label="Отправить">➤</button>
+    <textarea id="text" rows="1" placeholder="Спросить Мини ИИ"></textarea>
+    <button id="mic" aria-label="Надиктовать текст"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+    <button id="send" disabled aria-label="Отправить"></button>
   </div>
 </footer>
+<dialog id="drawer">
+  <button id="clear">✚ Новый чат</button>
+  <div>Модель <select id="model" aria-label="Модель">
+      <option value="0.8B">⚡ Быстрая</option>
+      <option value="2B">🧠 Умная</option>
+      <option value="4B">💎 Максимум</option>
+    </select></div>
+  <button id="think" aria-pressed="false">🧠 Думать перед ответом</button>
+  <label>Уровень обдумывания
+    <select id="budget"><option value="200" selected>Быстро</option><option value="500">Обычно</option><option value="1200">Долго</option></select>
+  </label>
+  <button id="web" class="on" aria-pressed="true">🌐 Искать в интернете</button>
+  <button id="draw" aria-pressed="false">🎨 Рисовать картинки</button>
+  <button id="shut" class="main">Закрыть</button>
+</dialog>
 <dialog id="settings" class="glass">
   <h1>Настройки</h1>
   <label>Озвучивать ответы <button id="speak" aria-pressed="true" class="on">Озвучка</button></label>
   <label>Видеокарта для ответов <button id="gpu" aria-pressed="true" class="on">Быстрее</button></label>
-  <label>Сколько думать
-    <select id="budget"><option value="200" selected>Быстро</option><option value="500">Обычно</option><option value="1200">Долго</option></select>
-  </label>
   <div>Ключ поиска (Tavily или Serper)
     <input id="serper" type="password" autocomplete="off" placeholder="вставьте ключ">
     <small>Ключ: <a href="https://app.tavily.com" target="_blank" rel="noopener">Tavily</a> или <a href="https://serper.dev" target="_blank" rel="noopener">Serper (Google)</a>. Без ключа пробуем Tavily, затем Википедию. При 🌐 ваш вопрос уходит в интернет.</small>
@@ -127,7 +155,6 @@ dialog textarea{width:100%;border-radius:18px;margin-top:6px}
     <select id="temp"><option value="0.3">Точный</option><option value="0.7" selected>Обычный</option><option value="1">Творческий</option></select>
   </label>
   <div>Как отвечать (свои пожелания)<textarea id="custom" rows="3" maxlength="500" placeholder="Например: отвечай дружелюбно и на «ты»"></textarea></div>
-  <button id="clear">Очистить чат</button>
   <button id="close" class="main">Готово</button>
 </dialog>
 <script type="module" src="app.js"></script>

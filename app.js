@@ -39,18 +39,25 @@ function bubble(role, content = '') {
 
 const save = () => { try { localStorage.setItem('history', JSON.stringify(history.slice(-40))); } catch {} };
 
+const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const ICONS = { stop: svg('M8 8h8v8H8z'), send: svg('M12 19V5M6 11l6-6 6 6'), voice: svg('M5 10v4M9.5 6v12M14.5 8v8M19 10v4') };
+let loading = false, dictating = false;
+const typed = () => drawing || !!attachment || !!$('text').value.trim();
 function buttons() {
-  $('send').disabled = !llm && !drawing && !busy;
-  $('send').textContent = busy ? '■' : '➤';
-  $('mic').disabled = !llm;
-  $('mic').classList.toggle('on', voiceMode);
+  // синяя кнопка: стоп, отправить или голосовой разговор
+  const kind = busy || voiceMode ? 'stop' : typed() ? 'send' : 'voice';
+  $('send').innerHTML = ICONS[kind];
+  $('send').setAttribute('aria-label', { stop: 'Остановить', send: 'Отправить', voice: 'Голосовой разговор' }[kind]);
+  $('send').disabled = loading || (kind !== 'stop' && !llm && !drawing) || (kind === 'voice' && !llm);
+  $('mic').disabled = (busy || voiceMode) && !dictating;
+  $('mic').classList.toggle('on', dictating);
   $('load').disabled = $('model').disabled = busy;
   const ready = llm && $('model').value === loaded;
-  $('load').textContent = ready ? '✓' : 'Загрузить';
+  $('load').textContent = ready ? '✓ Готов' : loading ? 'Загружаю…' : '✦ Загрузить';
 }
 
 async function load() {
-  busy = true; buttons(); $('send').disabled = true;
+  busy = true; loading = true; buttons();
   try {
     status('Загружаю движок…');
     const { Wllama } = await import(WLLAMA + '/index.js');
@@ -91,7 +98,7 @@ async function load() {
     console.error(e);
     status('Не удалось загрузить: ' + (e?.message || e));
   }
-  busy = false; buttons();
+  busy = false; loading = false; buttons();
 }
 
 // ---------- Озвучка (только голоса, установленные на телефоне) ----------
@@ -182,6 +189,7 @@ function setAttachment(a) {
   attachment = a;
   $('chip').hidden = !a;
   $('chip').firstElementChild.textContent = a ? a.label : '';
+  buttons();
 }
 
 $('attach').onclick = () => $('file').click();
@@ -768,25 +776,61 @@ async function voiceLoop() {
   voiceMode = false; buttons();
 }
 
+// Диктовка: речь превращается в текст в поле ввода
+async function dictate() {
+  if (dictating) return stopRec?.();
+  dictating = true; buttons();
+  try {
+    const audio = await record();
+    if (audio) {
+      const text = (await transcribe(audio)).trim();
+      $('text').value = [$('text').value.trim(), text].filter(Boolean).join(' ');
+    }
+    status('Готово');
+  } catch (e) {
+    console.error(e);
+    status('Голос: ' + (e?.message || e));
+  }
+  dictating = false; buttons();
+}
+
 function stopAll() { voiceMode = false; stopRec?.(); abort?.abort(); hush(); buttons(); }
 
 $('load').onclick = load;
 $('send').onclick = () => {
-  if (busy) return stopAll();
-  if (!llm && !drawing) return;
+  if (busy || voiceMode) return stopAll();
+  if (!typed()) return talk();
+  if (dictating || (!llm && !drawing)) return;
   const q = $('text').value.trim();
   $('text').value = '';
+  buttons();
   drawing ? draw(q) : ask(q);
 };
-$('mic').onclick = () => {
-  if (voiceMode) return stopAll();
-  if (busy) return;
+$('mic').onclick = dictate;
+function talk() {
+  if (busy || dictating || !llm) return;
   // iPhone разрешает озвучку только после нажатия
   window.speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
   voiceMode = true; buttons(); voiceLoop();
-};
+}
+$('text').oninput = buttons;
+$('menu').onclick = () => $('drawer').showModal();
+$('shut').onclick = () => $('drawer').close();
+$('drawer').onclick = e => { if (e.target === $('drawer')) $('drawer').close(); };
+$('nodraw').onclick = () => $('draw').click();
+for (const b of document.querySelectorAll('#start button')) {
+  b.onclick = () => {
+    const go = b.dataset.go;
+    if (go === 'image' && !drawing) $('draw').click();
+    if (go === 'web' && !toggled('web')) $('web').click();
+    if (go === 'learn') $('text').value = 'Расскажи что-нибудь новое и интересное';
+    if (go === 'write') $('text').value = 'Помоги написать: ';
+    if (go === 'web') status('Напишите, что найти');
+    buttons(); $('text').focus();
+  };
+}
 for (const [id, set] of [['think', v => thinking = v], ['speak', v => { speaking = v; if (!v) hush(); }], ['gpu', () => { loaded = null; buttons(); }],
-  ['draw', v => { drawing = v; $('paint').hidden = !v; $('text').placeholder = v ? 'Что нарисовать?' : 'Сообщение'; buttons(); }],
+  ['draw', v => { drawing = v; $('paint').hidden = !v; $('text').placeholder = v ? 'Что нарисовать?' : 'Спросить Мини ИИ'; buttons(); }],
   ['web', v => status(v ? 'Поиск в интернете включён' : 'Поиск выключен: всё остаётся на телефоне')]]) {
   $(id).onclick = () => {
     const on = $(id).classList.toggle('on');
@@ -810,13 +854,14 @@ try {
   for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'serper']) if (saved[id] !== undefined) $(id).value = saved[id];
   for (const id of ['think', 'speak', 'gpu', 'web']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
-status('Выберите модель внизу и нажмите «Загрузить».');
+status('Нажмите «Загрузить» вверху. Модель выбирается в меню.');
+buttons();
 for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'serper']) $(id).onchange = keep;
 $('model').onchange = () => { keep(); buttons(); };
 $('gear').onclick = () => $('settings').showModal();
 $('close').onclick = () => $('settings').close();
 $('settings').onclick = e => { if (e.target === $('settings')) $('settings').close(); };
-$('clear').onclick = () => { $('settings').close(); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
+$('clear').onclick = () => { $('drawer').close(); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
 window.speechSynthesis?.getVoices();
 
 // Прошлая переписка (код — тоже в отдельных окнах)
