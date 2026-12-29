@@ -40,7 +40,10 @@ function bubble(role, content = '') {
 const save = () => { try { localStorage.setItem('history', JSON.stringify(history.slice(-40))); } catch {} };
 
 const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-const ICONS = { stop: svg('M8 8h8v8H8z'), send: svg('M12 19V5M6 11l6-6 6 6'), voice: svg('M5 10v4M9.5 6v12M14.5 8v8M19 10v4') };
+const ICONS = { stop: svg('M8 8h8v8H8z'), send: svg('M12 19V5M6 11l6-6 6 6'), voice: svg('M5 10v4M9.5 6v12M14.5 8v8M19 10v4'),
+  close: svg('M6 6l12 12M18 6 6 18'), mic: svg('M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3'),
+  muted: svg('M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16') };
+let muted = false;
 let loading = false, dictating = false;
 const typed = () => drawing || !!attachment || !!$('text').value.trim();
 function buttons() {
@@ -49,8 +52,12 @@ function buttons() {
   $('send').innerHTML = ICONS[kind];
   $('send').setAttribute('aria-label', { stop: 'Остановить', send: 'Отправить', voice: 'Голосовой разговор' }[kind]);
   $('send').disabled = loading || (kind !== 'stop' && !llm && !drawing) || (kind === 'voice' && !llm);
-  $('mic').disabled = (busy || voiceMode) && !dictating;
-  $('mic').classList.toggle('on', dictating);
+  $('mic').disabled = busy && !voiceMode && !dictating;
+  $('mic').classList.toggle('on', dictating || (voiceMode && muted));
+  $('mic').innerHTML = voiceMode && muted ? ICONS.muted : ICONS.mic;
+  $('mic').setAttribute('aria-label', voiceMode ? 'Выключить микрофон' : 'Надиктовать текст');
+  document.body.classList.toggle('voice', voiceMode);
+  if (voiceMode) $('send').innerHTML = ICONS.close;
   $('load').disabled = $('model').disabled = busy;
   const ready = llm && $('model').value === loaded;
   $('load').textContent = ready ? '✓ Готов' : loading ? 'Загружаю…' : '✦ Загрузить';
@@ -192,7 +199,6 @@ function setAttachment(a) {
   buttons();
 }
 
-$('attach').onclick = () => $('file').click();
 $('unattach').onclick = () => setAttachment(null);
 $('file').onchange = async () => {
   const file = $('file').files[0];
@@ -239,7 +245,7 @@ async function readPhoto(blob) {
 const BANNED = /nude|naked|nsfw|porn|sex|erotic|topless|undress|genital|breast|гол(ый|ая|ые|ую|ой)|обнаж|порно|секс|эрот/i;
 let painter = null;
 const STYLES = {
-  photo: ', photorealistic, sharp focus, natural light, highly detailed',
+  photo: ', RAW photo, photorealistic, 35mm, sharp focus, natural light, detailed face, detailed skin texture',
   art: ', digital painting, vivid colors, highly detailed',
   anime: ', anime style, clean lines, vivid colors',
   '3d': ', 3d render, soft studio lighting, highly detailed',
@@ -309,7 +315,7 @@ async function draw(request) {
         status('Видеокарта ошиблась, пробую другой режим…');
       }
       try {
-        result = await order({ prompt, count: Number($('count').value), mode, last: k === 2 });
+        result = await order({ prompt, count: Number($('count').value), mode, last: k === 2, kind: $('quality').value });
         if (!result.bad) break;
       } catch (e) {
         if (abort.signal.aborted) throw e;
@@ -737,6 +743,7 @@ async function record() {
       analyser.getFloatTimeDomainData(data);
       const level = Math.sqrt(data.reduce((s, x) => s + x * x, 0) / data.length);
       const now = Date.now();
+      $('sphere').style.setProperty('--level', Math.min(1, level * 8));
       if (now - start < 300) noise = Math.max(noise, level);
       else if (level > Math.min(0.08, noise * 2)) { heard = true; last = now; }
       if ((heard && now - last > 1500) || (!heard && now - start > 8000) || now - start > 28000) stopRec();
@@ -761,7 +768,9 @@ async function record() {
 async function voiceLoop() {
   try {
     while (voiceMode) {
+      if (muted) { status('Микрофон выключен'); await new Promise(r => setTimeout(r, 300)); continue; }
       const audio = await record();
+      if (muted && voiceMode) continue;
       if (!audio || !voiceMode) break;
       const text = (await transcribe(audio)).trim();
       if (!voiceMode) break;
@@ -806,17 +815,47 @@ $('send').onclick = () => {
   buttons();
   drawing ? draw(q) : ask(q);
 };
-$('mic').onclick = dictate;
+$('mic').onclick = () => {
+  if (!voiceMode) return dictate();
+  muted = !muted;
+  if (muted) stopRec?.();
+  buttons();
+};
 function talk() {
   if (busy || dictating || !llm) return;
   // iPhone разрешает озвучку только после нажатия
   window.speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
-  voiceMode = true; buttons(); voiceLoop();
+  muted = false; voiceMode = true; buttons(); voiceLoop();
 }
 $('text').oninput = buttons;
+// Окна выпрыгивают из своей кнопки и так же складываются обратно
+function fold(d) {
+  if (!d.open || d.classList.contains('closing')) return;
+  d.classList.add('closing');
+  setTimeout(() => { d.close(); d.classList.remove('closing'); }, 180);
+}
+for (const d of document.querySelectorAll('dialog')) {
+  d.onclick = e => { if (e.target === d) fold(d); };
+  d.oncancel = e => { e.preventDefault(); fold(d); };
+}
 $('menu').onclick = () => $('drawer').showModal();
-$('shut').onclick = () => $('drawer').close();
-$('drawer').onclick = e => { if (e.target === $('drawer')) $('drawer').close(); };
+$('shut').onclick = () => fold($('drawer'));
+$('attach').onclick = () => {
+  $('harder').classList.toggle('on', thinking);
+  $('plusmenu').showModal();
+};
+const pick = (accept, capture) => {
+  fold($('plusmenu'));
+  $('file').accept = accept;
+  capture ? $('file').setAttribute('capture', 'environment') : $('file').removeAttribute('capture');
+  $('file').click();
+};
+const ANY_FILE = $('file').accept;
+$('camera').onclick = () => pick('image/*', true);
+$('photo').onclick = () => pick('image/*');
+$('doc').onclick = () => pick(ANY_FILE);
+$('paintmode').onclick = () => { fold($('plusmenu')); if (!drawing) $('draw').click(); };
+$('harder').onclick = () => { $('think').click(); fold($('plusmenu')); status(thinking ? 'Буду думать усерднее' : 'Обычные ответы'); };
 $('nodraw').onclick = () => $('draw').click();
 for (const b of document.querySelectorAll('#start button')) {
   b.onclick = () => {
@@ -846,22 +885,21 @@ function keep() {
   try {
     localStorage.setItem('settings', JSON.stringify({ model: $('model').value, length: $('length').value,
       temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak'), gpu: toggled('gpu'),
-      web: toggled('web'), budget: $('budget').value, style: $('style').value, count: $('count').value, serper: $('serper').value.trim() }));
+      web: toggled('web'), budget: $('budget').value, style: $('style').value, count: $('count').value, quality: $('quality').value, serper: $('serper').value.trim() }));
   } catch {}
 }
 try {
   const saved = JSON.parse(localStorage.getItem('settings')) || {};
-  for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'serper']) if (saved[id] !== undefined) $(id).value = saved[id];
+  for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) if (saved[id] !== undefined) $(id).value = saved[id];
   for (const id of ['think', 'speak', 'gpu', 'web']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
 status('Нажмите «Загрузить» вверху. Модель выбирается в меню.');
 buttons();
-for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'serper']) $(id).onchange = keep;
+for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) $(id).onchange = keep;
 $('model').onchange = () => { keep(); buttons(); };
 $('gear').onclick = () => $('settings').showModal();
-$('close').onclick = () => $('settings').close();
-$('settings').onclick = e => { if (e.target === $('settings')) $('settings').close(); };
-$('clear').onclick = () => { $('drawer').close(); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
+$('close').onclick = () => fold($('settings'));
+$('clear').onclick = () => { fold($('drawer')); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
 window.speechSynthesis?.getVoices();
 
 // Прошлая переписка (код — тоже в отдельных окнах)

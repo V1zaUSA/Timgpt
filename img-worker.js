@@ -6,7 +6,26 @@ const MODES = [
   { version: '1.28.1', safe: true },     // то же на предыдущей версии движка
 ];
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
-const REPO = 'https://huggingface.co/FraserB-dev/sdxs-512-dreamshaper-onnx/resolve/main/';
+// fast — SDXS (1 шаг, ~880 МБ); real — SD-Turbo (4 шага, ~2,5 ГБ, заметно реалистичнее)
+const KINDS = {
+  fast: { repo: 'https://huggingface.co/FraserB-dev/sdxs-512-dreamshaper-onnx/resolve/main/', hidden: 768, pad: 49407, steps: [999], scale: 1 },
+  real: { repo: 'https://huggingface.co/schmuell/sd-turbo-ort-web/resolve/main/', hidden: 1024, pad: 0, steps: [999, 749, 499, 249], scale: 0.18215 },
+};
+// уровень шума на шаге t (расписание Stable Diffusion)
+function sigmaAt(t) {
+  let a = 1;
+  for (let i = 0; i <= t; i++) a *= 1 - (Math.sqrt(0.00085) + (Math.sqrt(0.012) - Math.sqrt(0.00085)) * i / 999) ** 2;
+  return Math.sqrt((1 - a) / a);
+}
+// Лёгкое повышение резкости, чтобы картинка не выглядела мыльной
+function sharpen({ data }, amount = 0.45) {
+  const src = data.slice(), row = 512 * 4;
+  for (let y = 1; y < 511; y++) for (let x = 1; x < 511; x++) {
+    for (let c = 0, i = y * row + x * 4; c < 3; c++, i++) {
+      data[i] = src[i] + amount * (src[i] - (src[i - 4] + src[i + 4] + src[i - row] + src[i + row]) / 4);
+    }
+  }
+}
 const say = status => self.postMessage({ status });
 
 // Точный перевод отдельной моделью-переводчиком (ничего не придумывает от себя)
@@ -23,7 +42,7 @@ async function translate(text) {
 }
 
 // Скачивает файл модели один раз и хранит его на телефоне
-async function model(path, name) {
+async function model(REPO, path, name) {
   const cache = await caches.open('mini-ai-img');
   let res = await cache.match(REPO + path);
   if (!res) {
@@ -60,7 +79,8 @@ function broken({ data }) {
   return Math.min(h, v) < 0.6 || (Math.min(h, v) < 0.86 && Math.abs(h - v) > 0.1);
 }
 
-async function paint(prompt, count, mode, last) {
+async function paint(prompt, count, mode, last, kind) {
+  const { repo, hidden, pad, steps, scale } = KINDS[kind] || KINDS.fast;
   const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('этот браузер не даёт доступ к видеокарте (нет WebGPU)');
   const gpu = [adapter.info?.vendor, adapter.info?.architecture].filter(Boolean).join(' ');
@@ -82,14 +102,15 @@ async function paint(prompt, count, mode, last) {
   const tokenizer = await AutoTokenizer.from_pretrained('Xenova/clip-vit-large-patch14');
   let ids = tokenizer.encode(prompt);
   if (ids.length > 77) ids = [...ids.slice(0, 76), 49407];
-  while (ids.length < 77) ids.push(49407);
+  while (ids.length < 77) ids.push(pad);
 
   // Модели загружаются по очереди, чтобы хватило памяти
   async function open(path, name, cpu) {
-    const bytes = await model(path, name);
+    const bytes = await model(repo, path, name);
     say(`Рисую: ${name}…`);
     const device = safe ? { name: 'webgpu', preferredLayout: 'NCHW' } : 'webgpu';
-    return ort.InferenceSession.create(bytes, { executionProviders: [cpu ? 'wasm' : device], graphOptimizationLevel: safe ? 'basic' : 'all' });
+    return ort.InferenceSession.create(bytes, { executionProviders: [cpu ? 'wasm' : device], graphOptimizationLevel: safe ? 'basic' : 'all',
+      freeDimensionOverrides: { batch_size: 1, num_channels: 4, num_channels_latent: 4, height: 64, width: 64, height_latent: 64, width_latent: 64, sequence_length: 77 } });
   }
   const run = async (session, feeds, output) => (await session.run(feeds))[output].getData();
 
@@ -97,23 +118,28 @@ async function paint(prompt, count, mode, last) {
   const text = await run(session, { input_ids: new ort.Tensor('int32', Int32Array.from(ids), [1, 77]) }, 'last_hidden_state');
   await session.release();
 
-  const sigma = 14.6146, shape = [1, 4, 64, 64], latents = [];
+  const shape = [1, 4, 64, 64], latents = [], sigmas = [...steps.map(sigmaAt), 0];
   session = await open('unet/model.onnx', 'картинка');
   for (let k = 0; k < count; k++) {
-    say(`Рисую вариант ${k + 1} из ${count}…`);
-    const noise = Float32Array.from({ length: 4 * 64 * 64 }, () =>
-      sigma * Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random()));
-    const eps = await run(session, {
-      sample: new ort.Tensor('float32', noise.map(v => v / Math.sqrt(sigma * sigma + 1)), shape),
-      timestep: new ort.Tensor('int64', BigInt64Array.from([999n]), [1]),
-      encoder_hidden_states: new ort.Tensor('float32', text, [1, 77, 768]),
-    }, 'out_sample');
-    latents.push(noise.map((v, i) => v - sigma * eps[i]));
+    const x = Float32Array.from({ length: 4 * 64 * 64 }, () =>
+      sigmas[0] * Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(2 * Math.PI * Math.random()));
+    for (let i = 0; i < steps.length; i++) {
+      say(`Рисую вариант ${k + 1} из ${count}` + (steps.length > 1 ? `, шаг ${i + 1} из ${steps.length}…` : '…'));
+      const sigma = sigmas[i];
+      const eps = await run(session, {
+        sample: new ort.Tensor('float32', x.map(v => v / Math.sqrt(sigma * sigma + 1)), shape),
+        timestep: new ort.Tensor('int64', BigInt64Array.from([BigInt(steps[i])]), [1]),
+        encoder_hidden_states: new ort.Tensor('float32', text, [1, 77, hidden]),
+      }, 'out_sample');
+      for (let j = 0; j < x.length; j++) x[j] += (sigmas[i + 1] - sigma) * eps[j];
+    }
+    latents.push(x.map(v => v / scale));
   }
   await session.release();
 
   const images = [];
-  session = await open('vae_decoder/model.onnx', 'проявка', safe);
+  // большой декодер на процессоре был бы слишком медленным
+  session = await open('vae_decoder/model.onnx', 'проявка', safe && kind !== 'real');
   let bad = false;
   for (const latent of latents) {
     const rgb = await run(session, { latent_sample: new ort.Tensor('float32', latent, shape) }, 'sample');
@@ -124,6 +150,7 @@ async function paint(prompt, count, mode, last) {
     }
     bad = broken(img);
     if (bad && !last) break; // дальше нет смысла, пробуем другой режим
+    if (!bad) sharpen(img);
     const canvas = new OffscreenCanvas(512, 512);
     canvas.getContext('2d').putImageData(img, 0, 0);
     images.push(await canvas.convertToBlob({ type: 'image/png' }));
@@ -135,7 +162,7 @@ async function paint(prompt, count, mode, last) {
 self.onmessage = async ({ data }) => {
   try {
     if (data.translate) self.postMessage({ english: await translate(data.translate) });
-    else self.postMessage(await paint(data.prompt, data.count, data.mode, data.last));
+    else self.postMessage(await paint(data.prompt, data.count, data.mode, data.last, data.kind));
   } catch (e) {
     self.postMessage({ error: e?.message || String(e) });
   }
