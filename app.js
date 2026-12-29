@@ -307,21 +307,24 @@ async function draw(request) {
     // Начинаем с режима, который в прошлый раз сработал; если вышла «каша» — пробуем остальные
     let start = 0, result, failure, mode;
     try { start = Number(localStorage.getItem('imgmode')) % 3 || 0; } catch {}
+    let kind = $('quality').value, fellBack = false;
     for (let k = 0; k < 3; k++) {
       mode = (start + k) % 3;
-      if (k) {
+      if (k || fellBack) {
         painter.terminate();
         painter = new Worker('img-worker.js', { type: 'module' });
-        status('Видеокарта ошиблась, пробую другой режим…');
+        status(k ? 'Видеокарта ошиблась, пробую другой режим…' : 'Не хватило памяти, рисую быстрой моделью…');
       }
       try {
-        result = await order({ prompt, count: Number($('count').value), mode, last: k === 2, kind: $('quality').value });
+        result = await order({ prompt, count: Number($('count').value), mode, last: k === 2, kind });
         if (!result.bad) break;
       } catch (e) {
         if (abort.signal.aborted) throw e;
         console.error(e);
         failure = e;
         result = null;
+        // тяжёлая модель не поместилась — переходим на быструю
+        if (kind === 'real') { kind = 'fast'; fellBack = true; $('quality').value = 'fast'; keep(); k = -1; }
       }
     }
     if (!result?.images.length) throw failure || new Error('картинка не получилась');
@@ -330,6 +333,7 @@ async function draw(request) {
     el.replaceChildren();
     const note = document.createElement('small');
     note.textContent = `Понял так: ${english} · режим ${mode + 1}${gpu ? ' · ' + gpu : ''}`
+      + (fellBack ? ' · «Реализм» не поместился в память, нарисовано быстрой моделью.' : '')
       + (bad ? ' · Похоже, картинка испорчена во всех режимах. Пришлите скриншот этого сообщения.' : '');
     el.append(note);
     for (const image of images) {
@@ -893,6 +897,11 @@ try {
   for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) if (saved[id] !== undefined) $(id).value = saved[id];
   for (const id of ['think', 'speak', 'gpu', 'web']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
+// Модель «Реализм» (2,5 ГБ) в память телефона не помещается — оставляем её только для компьютера
+if (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) {
+  $('quality').value = 'fast';
+  $('quality').hidden = true;
+}
 status('Нажмите «Загрузить» вверху. Модель выбирается в меню.');
 buttons();
 for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) $(id).onchange = keep;
