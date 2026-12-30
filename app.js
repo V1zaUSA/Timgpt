@@ -444,7 +444,26 @@ async function awake(on) {
 }
 
 // ---------- Поиск в интернете ----------
+// Свой сервер (server.py) на втором телефоне в той же Wi-Fi сети
+async function ownSearch(address, query) {
+  const base = /^https?:\/\//i.test(address) ? address : 'http://' + address;
+  const res = await fetch(base.replace(/\/+$/, '') + '/search?q=' + encodeURIComponent(query),
+    { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(20000)]) });
+  if (!res.ok) throw new Error('сервер ответил ошибкой ' + res.status);
+  return { engine: 'Свой сервер', items: (await res.json()).items };
+}
+
 async function search(query) {
+  const server = $('server').value.trim();
+  if (server) {
+    try { return await ownSearch(server, query); }
+    catch (e) {
+      if (abort.signal.aborted) throw e;
+      console.error(e);
+      remember('свой сервер', e); // дальше — обычный поиск
+      status('Свой сервер не отвечает, ищу обычным способом…');
+    }
+  }
   const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(12000)]);
   const key = $('serper').value.trim();
   const tavily = !key || key.startsWith('tvly-');
@@ -966,12 +985,12 @@ function keep() {
   try {
     localStorage.setItem('settings', JSON.stringify({ model: $('model').value, length: $('length').value,
       temp: $('temp').value, custom: $('custom').value, think: toggled('think'), speak: toggled('speak'), gpu: toggled('gpu'),
-      web: toggled('web'), budget: $('budget').value, style: $('style').value, count: $('count').value, quality: $('quality').value, serper: $('serper').value.trim() }));
+      web: toggled('web'), budget: $('budget').value, style: $('style').value, count: $('count').value, quality: $('quality').value, serper: $('serper').value.trim(), server: $('server').value.trim() }));
   } catch {}
 }
 try {
   const saved = JSON.parse(localStorage.getItem('settings')) || {};
-  for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) if (saved[id] !== undefined) $(id).value = saved[id];
+  for (const id of ['model', 'length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper', 'server']) if (saved[id] !== undefined) $(id).value = saved[id];
   for (const id of ['think', 'speak', 'gpu', 'web']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
 // Модель «Реализм» (2,5 ГБ) в память телефона не помещается — оставляем её только для компьютера
@@ -981,7 +1000,7 @@ if (MOBILE) {
 }
 status('Нажмите «Загрузить» вверху. Модель выбирается в меню.');
 buttons();
-for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) $(id).onchange = keep;
+for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper', 'server']) $(id).onchange = keep;
 $('model').onchange = () => { keep(); buttons(); };
 $('gear').onclick = () => $('settings').showModal();
 $('diag').onclick = async () => {
