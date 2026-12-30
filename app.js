@@ -928,6 +928,12 @@ function talk() {
   muted = false; voiceMode = true; buttons(); voiceLoop();
 }
 $('text').oninput = buttons;
+// На компьютере Enter отправляет, Shift+Enter переносит строку; на телефоне Enter как раньше
+$('text').onkeydown = e => {
+  if (MOBILE || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  if (!busy && !voiceMode && typed()) $('send').onclick();
+};
 // Окна выпрыгивают из своей кнопки и так же складываются обратно
 function fold(d) {
   if (!d.open || d.classList.contains('closing')) return;
