@@ -84,28 +84,75 @@ async function load() {
     // Пробуем с видеокартой, потом только процессор, потом без зрения
     const tries = [[0, true], [0, false]];
     if (toggled('gpu') && navigator.gpu) tries.unshift([99999, true]);
-    let model, layers;
+    let model, layers, gpuFailed = null;
     for (const [n, see] of tries) {
       model = create();
       try {
         await model.loadModelFromUrl(see ? { url, mmprojUrl } : { url }, { ...params, n_gpu_layers: n });
+        if (n) {
+          status('Проверяю видеокарту…');
+          if (!await sane(model)) throw new Error('видеокарта считает с ошибками');
+        }
         vision = see; layers = n;
         break;
       } catch (e) {
         console.error(e);
+        if (n) gpuFailed = e;
         await model.exit().catch(() => {});
         model = null;
         if (!see) throw e;
       }
     }
     llm = model; sleeping = false;
+    if (gpuFailed) { remember('видеокарта', gpuFailed); gpuOff(); }
     loaded = $('model').value;
     status('Готово (' + (layers ? 'видеокарта' : 'процессор') + '). Всё считается на телефоне.' + (window.crossOriginIsolated ? '' : ' (одно ядро: медленнее)') + (vision ? '' : ' Фото не поддерживаются: не загрузилась часть модели для зрения.'));
   } catch (e) {
     console.error(e);
+    remember('загрузка', e);
     status('Не удалось загрузить: ' + (e?.message || e));
   }
   busy = false; loading = false; buttons();
+}
+
+// На некоторых видеокартах модель загружается, но считает неверно или падает — проверяем на простом вопросе
+async function sane(model) {
+  try {
+    const stream = await model.createChatCompletion({
+      messages: [{ role: 'user', content: 'Сколько будет 2+3? Ответь только числом.' }],
+      stream: true, max_tokens: 12, temperature: 0, chat_template_kwargs: { enable_thinking: false },
+      abortSignal: AbortSignal.timeout(90000),
+    });
+    let text = '';
+    for await (const chunk of stream) text += chunk.choices?.[0]?.delta?.content || '';
+    return /5|пять|five/i.test(text);
+  } catch (e) {
+    console.error(e);
+    return false;
+  }
+}
+function gpuOff() {
+  $('gpu').classList.remove('on');
+  $('gpu').setAttribute('aria-pressed', false);
+  keep();
+}
+// Последняя ошибка — для отчёта в настройках
+function remember(where, e) {
+  try { localStorage.setItem('lasterr', `${new Date().toLocaleString('ru-RU')} · ${where}: ${e?.message || e}`); } catch {}
+}
+async function report() {
+  const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+  let last = '';
+  try { last = localStorage.getItem('lasterr') || ''; } catch {}
+  return [
+    document.querySelector('h1').textContent,
+    navigator.userAgent,
+    `Ядер: ${navigator.hardwareConcurrency} · память: ${navigator.deviceMemory || '?'} ГБ · многоядерность: ${window.crossOriginIsolated ? 'да' : 'нет'}`,
+    adapter ? `Видеокарта: ${adapter.info?.vendor || '?'} ${adapter.info?.architecture || ''} · shader-f16: ${adapter.features?.has('shader-f16') ? 'да' : 'нет'}`
+      + ` · буфер: ${Math.round((adapter.limits?.maxBufferSize || 0) / 1e6)} МБ` : 'WebGPU: нет',
+    `Модель: ${$('model').value} · видеокарта для ответов: ${toggled('gpu') ? 'вкл' : 'выкл'}`,
+    'Последняя ошибка: ' + (last || 'нет'),
+  ].join('\n');
 }
 
 // ---------- Озвучка (только голоса, установленные на телефоне) ----------
@@ -266,6 +313,7 @@ const STYLES = {
   none: '',
 };
 // «Нарисуй мне картинку кота» → «кота»: переводчику нужна только суть
+const MOBILE = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
 const COMMAND = /^\s*(пожалуйста[,\s]+)?(нарисуй|сгенерируй|создай|сделай|изобрази|покажи)(те)?(?=\s|,|:)[,:\s]*(мне(?=\s)\s*)?(пожалуйста[,\s]+)?((картинку|изображение|рисунок|фотографию|фото)(?=\s|,|:)[,:\s]*)?/i;
 
 // Одно задание генератору; по кнопке ■ прерывается
@@ -325,17 +373,18 @@ async function draw(request) {
     const prompt = english.replace(/[.\s]+$/, '') + STYLES[$('style').value];
     // Начинаем с режима, который в прошлый раз сработал; если вышла «каша» — пробуем остальные
     let start = 0, result, failure, mode;
-    try { start = Number(localStorage.getItem('imgmode')) % 3 || 0; } catch {}
+    const total = MOBILE ? 3 : 5; // на телефоне рисовать на процессоре не хватит памяти
+    try { start = Number(localStorage.getItem('imgmode')) % total || 0; } catch {}
     let kind = $('quality').value, fellBack = false;
-    for (let k = 0; k < 3; k++) {
-      mode = (start + k) % 3;
+    for (let k = 0; k < total; k++) {
+      mode = (start + k) % total;
       if (k || fellBack) {
         painter.terminate();
         painter = new Worker('img-worker.js', { type: 'module' });
-        status(k ? 'Видеокарта ошиблась, пробую другой режим…' : 'Не хватило памяти, рисую быстрой моделью…');
+        status(!k ? 'Не получилось, рисую быстрой моделью…' : mode >= 3 ? 'Видеокарта не подходит, рисую на процессоре…' : 'Видеокарта ошиблась, пробую другой режим…');
       }
       try {
-        result = await order({ prompt, count: Number($('count').value), mode, last: k === 2, kind });
+        result = await order({ prompt, count: Number($('count').value), mode, last: k === total - 1, kind });
         if (!result.bad) break;
       } catch (e) {
         if (abort.signal.aborted) throw e;
@@ -352,7 +401,7 @@ async function draw(request) {
     el.replaceChildren();
     const note = document.createElement('small');
     note.textContent = `Понял так: ${english} · режим ${mode + 1}${gpu ? ' · ' + gpu : ''}`
-      + (fellBack ? ' · «Реализм» не поместился в память, нарисовано быстрой моделью.' : '')
+      + (fellBack ? ' · «Реализм» здесь не запустился, нарисовано быстрой моделью.' : '')
       + (bad ? ' · Похоже, картинка испорчена во всех режимах. Пришлите скриншот этого сообщения.' : '');
     el.append(note);
     for (const image of images) {
@@ -369,13 +418,14 @@ async function draw(request) {
     other.textContent = '🛠 Вышла каша';
     other.onclick = () => {
       if (busy) return;
-      try { localStorage.setItem('imgmode', (mode + 1) % 3); } catch {}
+      try { localStorage.setItem('imgmode', (mode + 1) % total); } catch {}
       draw(request);
     };
     el.append(document.createElement('br'), again, other);
     status('Картинка готова');
   } catch (e) {
     console.error(e);
+    remember('рисование', e);
     el.textContent = 'Не получилось нарисовать: ' + (e?.message || e);
     status('Картинка не нарисована');
   }
@@ -731,7 +781,13 @@ async function ask(question) {
   finish();
   if (answer && ((isCode && (cut || user.signal.aborted || failed)) || unfinished(answer))) offerContinue(el, question);
   // движок чата упал (обычно не хватило памяти) — перезапускаем
-  if (/crash/i.test(failed)) { await unload(); await load(); failed = 'не хватило памяти, модель перезапущена. Повторите вопрос'; }
+  if (failed) remember('ответ', failed);
+  if (/crash/i.test(failed)) {
+    // сначала отключаем видеокарту, а если уже отключена — берём модель поменьше
+    if (toggled('gpu')) gpuOff(); else $('model').value = '0.8B';
+    keep(); await unload(); await load();
+    failed = 'движок упал и перезапущен в безопасном режиме. Повторите вопрос';
+  }
   status(failed ? 'Ошибка: ' + failed : 'Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
   await queue;
 }
@@ -919,7 +975,7 @@ try {
   for (const id of ['think', 'speak', 'gpu', 'web']) if (saved[id] !== undefined && saved[id] !== toggled(id)) $(id).click();
 } catch {}
 // Модель «Реализм» (2,5 ГБ) в память телефона не помещается — оставляем её только для компьютера
-if (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) {
+if (MOBILE) {
   $('quality').value = 'fast';
   $('quality').hidden = true;
 }
@@ -928,6 +984,12 @@ buttons();
 for (const id of ['length', 'temp', 'custom', 'budget', 'style', 'count', 'quality', 'serper']) $(id).onchange = keep;
 $('model').onchange = () => { keep(); buttons(); };
 $('gear').onclick = () => $('settings').showModal();
+$('diag').onclick = async () => {
+  const text = await report();
+  $('report').textContent = text;
+  $('report').hidden = false;
+  navigator.clipboard?.writeText(text).then(() => { $('diag').textContent = '✓ Отчёт скопирован'; }).catch(() => {});
+};
 $('close').onclick = () => fold($('settings'));
 $('clear').onclick = () => { fold($('drawer')); stopAll(); setAttachment(null); lastImage = null; history = []; save(); $('chat').replaceChildren(); };
 window.speechSynthesis?.getVoices();

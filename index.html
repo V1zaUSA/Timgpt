@@ -119,6 +119,7 @@ body.voice .composer #send{width:50px;height:50px;background:#fff;color:#000}
 #paint{flex-wrap:wrap}
 #paint select{flex:1 1 130px;padding:9px 8px}
 #paint select[hidden]{display:none}
+#report{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;user-select:text}
 </style>
 </head>
 <body>
@@ -127,7 +128,7 @@ body.voice .composer #send{width:50px;height:50px;background:#fff;color:#000}
   <button id="load">✦ Загрузить</button>
   <button id="gear" class="round" aria-label="Настройки"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/><circle cx="12" cy="12" r="7"/></svg></button>
 </header>
-<h1>Мини ИИ v11</h1>
+<h1>Мини ИИ v12</h1>
 <div id="status">Нажмите «Загрузить» вверху.</div>
 <div id="bar"></div>
 <main id="chat" aria-live="polite"></main>
@@ -191,6 +192,8 @@ body.voice .composer #send{width:50px;height:50px;background:#fff;color:#000}
     <select id="temp"><option value="0.3">Точный</option><option value="0.7" selected>Обычный</option><option value="1">Творческий</option></select>
   </label>
   <div>Как отвечать (свои пожелания)<textarea id="custom" rows="3" maxlength="500" placeholder="Например: отвечай дружелюбно и на «ты»"></textarea></div>
+  <button id="diag">🩺 Проверка устройства</button>
+  <pre id="report" hidden></pre>
   <button id="close" class="main">Готово</button>
 </dialog>
 <script type="module" src="app.js"></script>

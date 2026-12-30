@@ -4,6 +4,8 @@ const MODES = [
   { version: '1.31.1' },                 // самый быстрый
   { version: '1.31.1', safe: true },     // без спорных ускорений, проявка на процессоре
   { version: '1.28.1', safe: true },     // то же на предыдущей версии движка
+  { version: '1.31.1', cpu: true, threads: true }, // только процессор (если видеокарта не подходит, на компьютере)
+  { version: '1.31.1', cpu: true },      // процессор, одно ядро
 ];
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.2.0';
 // fast — SDXS (1 шаг, ~880 МБ); real — SD-Turbo (4 шага, ~2,5 ГБ, заметно реалистичнее)
@@ -81,10 +83,14 @@ function broken({ data }) {
 
 async function paint(prompt, count, mode, last, kind) {
   const { repo, hidden, pad, steps, scale } = KINDS[kind] || KINDS.fast;
-  const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('этот браузер не даёт доступ к видеокарте (нет WebGPU)');
-  const gpu = [adapter.info?.vendor, adapter.info?.architecture].filter(Boolean).join(' ');
-  const { version, safe } = MODES[mode];
+  const { version, safe, cpu: onCpu, threads } = MODES[mode];
+  let gpu = 'процессор';
+  if (!onCpu) {
+    const adapter = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('этот браузер не даёт доступ к видеокарте (нет WebGPU)');
+    if (adapter.features && !adapter.features.has('shader-f16')) throw new Error('видеокарта не поддерживает нужный формат чисел (shader-f16)');
+    gpu = [adapter.info?.vendor, adapter.info?.architecture].filter(Boolean).join(' ');
+  }
   if (safe && self.GPUAdapter) {
     // не просим у видеокарты «подгруппы»: на части мобильных чипов они считают неверно
     const request = GPUAdapter.prototype.requestDevice;
@@ -97,7 +103,8 @@ async function paint(prompt, count, mode, last, kind) {
   const dist = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${version}/dist/`;
   const ort = await import(dist + 'ort.webgpu.min.mjs');
   ort.env.wasm.wasmPaths = dist;
-  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.numThreads = threads && self.crossOriginIsolated ? Math.min(8, navigator.hardwareConcurrency || 4) : 1;
+  ort.env.wasm.initTimeout = 60000; // если потоки не запустились, не ждать вечно
   const { AutoTokenizer } = await import(TF);
   const tokenizer = await AutoTokenizer.from_pretrained('Xenova/clip-vit-large-patch14');
   let ids = tokenizer.encode(prompt);
@@ -107,9 +114,9 @@ async function paint(prompt, count, mode, last, kind) {
   // Модели загружаются по очереди, чтобы хватило памяти
   async function open(path, name, cpu) {
     const bytes = await model(repo, path, name);
-    say(`Рисую: ${name}…`);
+    say(`Рисую: ${name}…` + (onCpu ? ' (на процессоре, это несколько минут)' : ''));
     const device = safe ? { name: 'webgpu', preferredLayout: 'NCHW' } : 'webgpu';
-    return ort.InferenceSession.create(bytes, { executionProviders: [cpu ? 'wasm' : device], graphOptimizationLevel: safe ? 'basic' : 'all',
+    return ort.InferenceSession.create(bytes, { executionProviders: [cpu || onCpu ? 'wasm' : device], graphOptimizationLevel: safe || onCpu ? 'basic' : 'all',
       freeDimensionOverrides: { batch_size: 1, num_channels: 4, num_channels_latent: 4, height: 64, width: 64, height_latent: 64, width_latent: 64, sequence_length: 77 } });
   }
   const run = async (session, feeds, output) => (await session.run(feeds))[output].getData();
