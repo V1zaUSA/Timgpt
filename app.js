@@ -698,7 +698,7 @@ async function ask(question) {
     try {
       const { engine, items } = await search(searchQuery(question));
       if (items.length) {
-        found = items.map((x, i) => `${i + 1}. ${x.title}: ${x.text}`).join('\n').slice(0, 3000);
+        found = items.map((x, i) => `${i + 1}. ${x.title}: ${x.text}`).join('\n').slice(0, MOBILE ? 1800 : 3000); // на телефоне меньше текста — меньше памяти
         const list = document.createElement('div');
         for (const x of items) {
           if (!/^https?:\/\//.test(x.link || '')) continue;
@@ -801,11 +801,11 @@ async function ask(question) {
   if (answer && ((isCode && (cut || user.signal.aborted || failed)) || unfinished(answer))) offerContinue(el, question);
   // движок чата упал (обычно не хватило памяти) — перезапускаем
   if (failed) remember('ответ', failed);
-  if (/crash/i.test(failed)) {
+  if (/crash|abort|memory/i.test(failed)) { // wllama пишет и просто «(ABORT)»
     // сначала отключаем видеокарту, а если уже отключена — берём модель поменьше
     if (toggled('gpu')) gpuOff(); else $('model').value = '0.8B';
     keep(); await unload(); await load();
-    failed = 'движок упал и перезапущен в безопасном режиме. Повторите вопрос';
+    failed = llm ? 'движок упал и перезапущен в безопасном режиме. Повторите вопрос' : 'движок упал. Закройте вкладку, откройте снова и выберите «Быструю» модель';
   }
   status(failed ? 'Ошибка: ' + failed : 'Готово' + (pieces > 5 ? ` · ${(pieces / ((Date.now() - first) / 1000)).toFixed(1)} токенов/с` : ''));
   await queue;
